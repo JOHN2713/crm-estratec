@@ -61,7 +61,15 @@ const app = await buildApp(
 );
 
 // ---- Socket.IO (shares the Fastify HTTP server) ----
-const io = new SocketServer(app.server, { cors: { origin: env.WEB_URL, credentials: true } });
+const publicHost = env.PUBLIC_WEBHOOK_URL ? new URL(env.PUBLIC_WEBHOOK_URL).host.toLowerCase() : null;
+const io = new SocketServer(app.server, {
+  cors: { origin: env.WEB_URL, credentials: true },
+  // Socket.IO runs below Fastify's hooks: refuse it explicitly on the public tunnel too
+  allowRequest: (req, callback) => {
+    const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').toLowerCase();
+    callback(null, !publicHost || host !== publicHost);
+  },
+});
 
 io.use(async (socket, next) => {
   try {

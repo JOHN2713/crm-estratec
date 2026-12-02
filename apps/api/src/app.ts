@@ -37,6 +37,23 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
   const app = Fastify({ trustProxy: true, ...opts });
   const { env, auth, db } = deps;
 
+  // The public tunnel (ngrok) only exists so Meta can reach the webhook. Anything else that
+  // arrives through it — login, REST API, Socket.IO — is refused, so the CRM is only usable
+  // from the local network even while the tunnel is open.
+  const publicHost = env.PUBLIC_WEBHOOK_URL ? new URL(env.PUBLIC_WEBHOOK_URL).host.toLowerCase() : null;
+  if (publicHost) {
+    app.addHook('onRequest', async (req, reply) => {
+      const hosts = [req.headers.host, req.headers['x-forwarded-host']]
+        .flatMap((h) => (Array.isArray(h) ? h : [h]))
+        .filter(Boolean)
+        .map((h) => String(h).toLowerCase());
+      if (!hosts.includes(publicHost)) return;
+      if (req.url === '/webhooks/whatsapp' || req.url.startsWith('/webhooks/whatsapp?')) return;
+      req.log.warn({ url: req.url.split('?')[0] }, 'blocked non-webhook request on public tunnel');
+      return reply.code(404).send('Not found');
+    });
+  }
+
   // @fastify/cors only allows GET/HEAD/POST by default: the web app also edits with PUT/PATCH/DELETE
   await app.register(cors, {
     origin: env.WEB_URL,

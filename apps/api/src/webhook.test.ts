@@ -99,6 +99,35 @@ describe('POST /webhooks/whatsapp', () => {
   });
 });
 
+describe('public tunnel guard', () => {
+  const host = 'mi-tunel.ngrok-free.dev';
+  it('only exposes the webhook on the public host', async () => {
+    const guarded = await buildApp({
+      db,
+      env: { ...env, PUBLIC_WEBHOOK_URL: `https://${host}` },
+      auth: createAuth(db, env),
+      storage: new LocalStorageDriver('./tmp-test-storage'),
+      incomingQueue: queue,
+      outgoingQueue: { add: vi.fn(async () => ({})) },
+      publisher: { emit: vi.fn(async () => 0) },
+      whatsapp: null,
+      pingRedis: async () => true,
+    });
+    const viaTunnel = (url: string, method: 'GET' | 'POST' = 'GET') =>
+      guarded.inject({ method, url, headers: { host, 'content-type': 'application/json' }, payload: method === 'POST' ? '{}' : undefined });
+
+    expect((await viaTunnel('/api/auth/sign-in/email', 'POST')).statusCode).toBe(404);
+    expect((await viaTunnel('/api/conversations')).statusCode).toBe(404);
+    expect((await viaTunnel('/health')).statusCode).toBe(404);
+    const verify = await viaTunnel('/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=9');
+    expect(verify.statusCode).toBe(200);
+    // same app, local host: everything still works
+    const local = await guarded.inject({ url: '/health', headers: { host: 'localhost:3001' } });
+    expect(local.statusCode).toBe(200);
+    await guarded.close();
+  });
+});
+
 describe('CORS', () => {
   it.each(['PUT', 'PATCH', 'DELETE'])('lets the web app send %s requests', async (method) => {
     const res = await app.inject({

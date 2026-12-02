@@ -29,6 +29,16 @@ export function createAuth(db: Db, env: Env) {
     session: {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24,
+      // Signed session copy in a cookie: most requests skip the sessions table.
+      // Short TTL so deactivating an agent takes effect within a minute.
+      cookieCache: { enabled: true, maxAge: 60 },
+    },
+    // Brute-force protection on login (on in every environment, not only production)
+    rateLimit: {
+      enabled: true,
+      window: 60,
+      max: 100,
+      customRules: { '/sign-in/email': { window: 60, max: 5 } },
     },
     advanced: {
       // ids are uuid columns with a DB default
