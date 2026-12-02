@@ -1,0 +1,72 @@
+import cors from '@fastify/cors';
+import { sql as dsql } from 'drizzle-orm';
+import Fastify, { type FastifyServerOptions } from 'fastify';
+import type { Db } from '@crm/db';
+import type { StorageDriver } from '@crm/core';
+import type { Env } from '@crm/shared/env';
+import { toFetchHeaders, type Auth } from './auth';
+import { apiRoutes } from './routes/api';
+import { webhookRoutes } from './routes/webhook';
+
+/** Minimal queue surface the API needs (lets tests pass a fake). */
+export interface EnqueueOnly {
+  add(name: string, data: unknown, opts?: Record<string, unknown>): Promise<unknown>;
+}
+
+export interface AppDeps {
+  db: Db;
+  env: Env;
+  auth: Auth;
+  storage: StorageDriver;
+  incomingQueue: EnqueueOnly;
+  /** returns true if Redis answers */
+  pingRedis: () => Promise<boolean>;
+}
+
+export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
+  const app = Fastify({ trustProxy: true, ...opts });
+  const { env, auth, db } = deps;
+
+  await app.register(cors, { origin: env.WEB_URL, credentials: true });
+
+  app.get('/health', async (_req, reply) => {
+    const checks = { db: false, redis: false };
+    try {
+      await db.execute(dsql`select 1`);
+      checks.db = true;
+    } catch (err) {
+      app.log.warn({ err }, 'health: db unreachable');
+    }
+    checks.redis = await deps.pingRedis().catch(() => false);
+    const ok = checks.db && checks.redis;
+    return reply.code(ok ? 200 : 503).send({ ok, ...checks });
+  });
+
+  // Better Auth (login, logout, session) under /api/auth/*
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/auth/*',
+    handler: async (req, reply) => {
+      const url = new URL(req.url, env.BETTER_AUTH_URL);
+      const response = await auth.handler(
+        new Request(url, {
+          method: req.method,
+          headers: toFetchHeaders(req.headers),
+          body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
+        }),
+      );
+      reply.status(response.status);
+      response.headers.forEach((value, key) => {
+        if (key.toLowerCase() !== 'set-cookie') reply.header(key, value);
+      });
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) reply.header('set-cookie', cookies);
+      return reply.send(response.body ? await response.text() : null);
+    },
+  });
+
+  await app.register(async (scope) => webhookRoutes(scope, deps));
+  await app.register(async (scope) => apiRoutes(scope, deps));
+
+  return app;
+}

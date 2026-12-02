@@ -1,0 +1,88 @@
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
+import { Server as SocketServer } from 'socket.io';
+import { LocalStorageDriver } from '@crm/core';
+import { createDb } from '@crm/db';
+import { QUEUES, REALTIME_CHANNEL, SOCKET_ROOMS, type RealtimeEnvelope } from '@crm/shared';
+import { loadEnv, resolveFromRoot } from '@crm/shared/env';
+import { buildApp } from './app';
+import { createAuth, getSessionUser } from './auth';
+
+const env = loadEnv();
+const isProd = env.NODE_ENV === 'production';
+
+const { db, sql } = createDb();
+const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+const subscriber = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+const incomingQueue = new Queue(QUEUES.incoming, { connection: redis });
+const auth = createAuth(db, env);
+
+const app = await buildApp(
+  {
+    db,
+    env,
+    auth,
+    storage: new LocalStorageDriver(resolveFromRoot(env.STORAGE_LOCAL_PATH)),
+    incomingQueue,
+    pingRedis: async () => (await redis.ping()) === 'PONG',
+  },
+  {
+    logger: {
+      level: isProd ? 'info' : 'debug',
+      redact: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'req.headers["x-hub-signature-256"]',
+        'res.headers["set-cookie"]',
+      ],
+      ...(!isProd && {
+        transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss', ignore: 'pid,hostname' } },
+      }),
+    },
+  },
+);
+
+// ---- Socket.IO (shares the Fastify HTTP server) ----
+const io = new SocketServer(app.server, { cors: { origin: env.WEB_URL, credentials: true } });
+
+io.use(async (socket, next) => {
+  try {
+    const user = await getSessionUser(auth, socket.handshake.headers);
+    if (!user) return next(new Error('unauthorized'));
+    socket.data.user = user;
+    next();
+  } catch (err) {
+    next(err as Error);
+  }
+});
+
+io.on('connection', (socket) => {
+  const user = socket.data.user as { id: string };
+  void socket.join([SOCKET_ROOMS.inbox, SOCKET_ROOMS.user(user.id)]);
+});
+
+// The worker publishes events to Redis; we fan them out to the right rooms.
+await subscriber.subscribe(REALTIME_CHANNEL);
+subscriber.on('message', (_channel, raw) => {
+  try {
+    const env_ = JSON.parse(raw) as RealtimeEnvelope;
+    io.to(env_.rooms).emit(env_.event, env_.data);
+  } catch (err) {
+    app.log.error({ err }, 'bad realtime envelope');
+  }
+});
+
+const shutdown = async () => {
+  app.log.info('shutting down');
+  io.close();
+  await app.close();
+  await incomingQueue.close();
+  subscriber.disconnect();
+  redis.disconnect();
+  await sql.end();
+  process.exit(0);
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+await app.listen({ port: env.API_PORT, host: '0.0.0.0' });

@@ -1,0 +1,106 @@
+import { Queue, Worker } from 'bullmq';
+import { lt } from 'drizzle-orm';
+import { Redis } from 'ioredis';
+import { pino } from 'pino';
+import { LocalStorageDriver } from '@crm/core';
+import { createDb, webhookEvents } from '@crm/db';
+import { QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
+import { loadEnv, requireWhatsAppEnv, resolveFromRoot } from '@crm/shared/env';
+import { WhatsAppClient } from '@crm/whatsapp';
+import { createIncomingProcessor } from './processors/incoming';
+import { createMediaProcessor } from './processors/media';
+import { createPublisher } from './realtime';
+
+const env = loadEnv();
+const isProd = env.NODE_ENV === 'production';
+
+const log = pino({
+  name: 'worker',
+  level: isProd ? 'info' : 'debug',
+  ...(!isProd && {
+    transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss', ignore: 'pid,hostname' } },
+  }),
+});
+
+const connection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+const pubConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+const { db, sql } = createDb();
+const publisher = createPublisher(pubConnection);
+const storage = new LocalStorageDriver(resolveFromRoot(env.STORAGE_LOCAL_PATH));
+
+let whatsapp: WhatsAppClient | null = null;
+try {
+  const wa = requireWhatsAppEnv(env);
+  whatsapp = new WhatsAppClient({
+    graphApiVersion: wa.GRAPH_API_VERSION,
+    accessToken: wa.WHATSAPP_ACCESS_TOKEN,
+    phoneNumberId: wa.WHATSAPP_PHONE_NUMBER_ID,
+    businessAccountId: wa.WHATSAPP_BUSINESS_ACCOUNT_ID,
+  });
+} catch (err) {
+  log.warn((err as Error).message + ' — media download and read receipts are disabled');
+}
+
+const mediaQueue = new Queue(QUEUES.media, { connection });
+const maintenanceQueue = new Queue(QUEUES.maintenance, { connection });
+
+const workers = [
+  new Worker(
+    QUEUES.incoming,
+    createIncomingProcessor({
+      db,
+      log,
+      publisher,
+      mediaQueue,
+      whatsapp,
+      phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID ?? null,
+    }),
+    // concurrency 1 keeps per-contact ordering simple at this scale
+    { connection, concurrency: 1 },
+  ),
+  new Worker(QUEUES.media, createMediaProcessor({ db, log, publisher, storage, whatsapp }), {
+    connection,
+    concurrency: 4,
+  }),
+  new Worker(
+    QUEUES.maintenance,
+    async (job) => {
+      if (job.name === 'purge-webhook-events') {
+        const cutoff = new Date(Date.now() - WEBHOOK_EVENTS_RETENTION_DAYS * 86_400_000);
+        const deleted = await db
+          .delete(webhookEvents)
+          .where(lt(webhookEvents.createdAt, cutoff))
+          .returning({ id: webhookEvents.id });
+        log.info({ deleted: deleted.length }, 'purged old webhook events');
+      }
+    },
+    { connection },
+  ),
+];
+
+await maintenanceQueue.upsertJobScheduler(
+  'purge-webhook-events-daily',
+  { pattern: '0 4 * * *', tz: env.BUSINESS_TIMEZONE },
+  { name: 'purge-webhook-events' },
+);
+
+for (const w of workers) {
+  w.on('failed', (job, err) =>
+    log.error({ queue: w.name, jobId: job?.id, attempts: job?.attemptsMade, err: err.message }, 'job failed'),
+  );
+}
+
+log.info({ queues: workers.map((w) => w.name), whatsapp: !!whatsapp }, 'worker ready');
+
+const shutdown = async () => {
+  log.info('shutting down');
+  await Promise.all(workers.map((w) => w.close()));
+  await mediaQueue.close();
+  await maintenanceQueue.close();
+  connection.disconnect();
+  pubConnection.disconnect();
+  await sql.end();
+  process.exit(0);
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
