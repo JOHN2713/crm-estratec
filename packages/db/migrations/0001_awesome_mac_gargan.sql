@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "conversations_one_open_per_contact" ON "conversations" USING btree ("contact_id") WHERE "conversations"."status" <> 'closed';
