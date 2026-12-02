@@ -3,9 +3,12 @@ import { sql as dsql } from 'drizzle-orm';
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import type { Db } from '@crm/db';
 import type { StorageDriver } from '@crm/core';
+import type { Publisher } from '@crm/shared';
 import type { Env } from '@crm/shared/env';
+import type { WhatsAppClient } from '@crm/whatsapp';
 import { toFetchHeaders, type Auth } from './auth';
 import { apiRoutes } from './routes/api';
+import { messagingRoutes } from './routes/messaging';
 import { webhookRoutes } from './routes/webhook';
 
 /** Minimal queue surface the API needs (lets tests pass a fake). */
@@ -19,6 +22,10 @@ export interface AppDeps {
   auth: Auth;
   storage: StorageDriver;
   incomingQueue: EnqueueOnly;
+  outgoingQueue: EnqueueOnly;
+  publisher: Publisher;
+  /** null while Meta credentials are not configured */
+  whatsapp: WhatsAppClient | null;
   /** returns true if Redis answers */
   pingRedis: () => Promise<boolean>;
 }
@@ -67,6 +74,7 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
 
   await app.register(async (scope) => webhookRoutes(scope, deps));
   await app.register(async (scope) => apiRoutes(scope, deps));
+  await app.register(async (scope) => messagingRoutes(scope, deps));
 
   return app;
 }

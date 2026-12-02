@@ -21,6 +21,9 @@ beforeAll(async () => {
     auth: createAuth(db, env),
     storage: new LocalStorageDriver('./tmp-test-storage'),
     incomingQueue: queue,
+    outgoingQueue: { add: vi.fn(async () => ({})) },
+    publisher: { emit: vi.fn(async () => 0) },
+    whatsapp: null,
     pingRedis: async () => true,
   });
 });

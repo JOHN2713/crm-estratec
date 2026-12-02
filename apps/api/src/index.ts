@@ -3,8 +3,9 @@ import { Redis } from 'ioredis';
 import { Server as SocketServer } from 'socket.io';
 import { LocalStorageDriver } from '@crm/core';
 import { createDb } from '@crm/db';
-import { QUEUES, REALTIME_CHANNEL, SOCKET_ROOMS, type RealtimeEnvelope } from '@crm/shared';
-import { loadEnv, resolveFromRoot } from '@crm/shared/env';
+import { createPublisher, QUEUES, REALTIME_CHANNEL, SOCKET_ROOMS, type RealtimeEnvelope } from '@crm/shared';
+import { loadEnv, requireWhatsAppEnv, resolveFromRoot } from '@crm/shared/env';
+import { WhatsAppClient } from '@crm/whatsapp';
 import { buildApp } from './app';
 import { createAuth, getSessionUser } from './auth';
 
@@ -15,7 +16,21 @@ const { db, sql } = createDb();
 const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const subscriber = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const incomingQueue = new Queue(QUEUES.incoming, { connection: redis });
+const outgoingQueue = new Queue(QUEUES.outgoing, { connection: redis });
 const auth = createAuth(db, env);
+
+let whatsapp: WhatsAppClient | null = null;
+try {
+  const wa = requireWhatsAppEnv(env);
+  whatsapp = new WhatsAppClient({
+    graphApiVersion: wa.GRAPH_API_VERSION,
+    accessToken: wa.WHATSAPP_ACCESS_TOKEN,
+    phoneNumberId: wa.WHATSAPP_PHONE_NUMBER_ID,
+    businessAccountId: wa.WHATSAPP_BUSINESS_ACCOUNT_ID,
+  });
+} catch {
+  /* not configured yet: sending endpoints answer 503 / messages fail with a clear error */
+}
 
 const app = await buildApp(
   {
@@ -24,6 +39,9 @@ const app = await buildApp(
     auth,
     storage: new LocalStorageDriver(resolveFromRoot(env.STORAGE_LOCAL_PATH)),
     incomingQueue,
+    outgoingQueue,
+    publisher: createPublisher(redis),
+    whatsapp,
     pingRedis: async () => (await redis.ping()) === 'PONG',
   },
   {
@@ -77,6 +95,7 @@ const shutdown = async () => {
   io.close();
   await app.close();
   await incomingQueue.close();
+  await outgoingQueue.close();
   subscriber.disconnect();
   redis.disconnect();
   await sql.end();

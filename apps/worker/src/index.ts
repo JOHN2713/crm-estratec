@@ -2,14 +2,14 @@ import { Queue, Worker } from 'bullmq';
 import { lt } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
-import { LocalStorageDriver } from '@crm/core';
+import { LocalStorageDriver, setWhatsAppHealth, syncTemplates } from '@crm/core';
 import { createDb, webhookEvents } from '@crm/db';
-import { QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
+import { createPublisher, QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
 import { loadEnv, requireWhatsAppEnv, resolveFromRoot } from '@crm/shared/env';
-import { WhatsAppClient } from '@crm/whatsapp';
+import { WhatsAppApiError, WhatsAppClient } from '@crm/whatsapp';
 import { createIncomingProcessor } from './processors/incoming';
 import { createMediaProcessor } from './processors/media';
-import { createPublisher } from './realtime';
+import { createOutgoingProcessor, outgoingBackoff } from './processors/outgoing';
 
 const env = loadEnv();
 const isProd = env.NODE_ENV === 'production';
@@ -38,11 +38,12 @@ try {
     businessAccountId: wa.WHATSAPP_BUSINESS_ACCOUNT_ID,
   });
 } catch (err) {
-  log.warn((err as Error).message + ' — media download and read receipts are disabled');
+  log.warn((err as Error).message + ' — sending, media download and read receipts are disabled');
 }
 
 const mediaQueue = new Queue(QUEUES.media, { connection });
 const maintenanceQueue = new Queue(QUEUES.maintenance, { connection });
+const templatesQueue = new Queue(QUEUES.templates, { connection });
 
 const workers = [
   new Worker(
@@ -58,10 +59,34 @@ const workers = [
     // concurrency 1 keeps per-contact ordering simple at this scale
     { connection, concurrency: 1 },
   ),
+  new Worker(QUEUES.outgoing, createOutgoingProcessor({ db, log, publisher, storage, whatsapp }), {
+    connection,
+    // 1 keeps messages to the same customer in order
+    concurrency: 1,
+    settings: { backoffStrategy: outgoingBackoff },
+  }),
   new Worker(QUEUES.media, createMediaProcessor({ db, log, publisher, storage, whatsapp }), {
     connection,
     concurrency: 4,
   }),
+  new Worker(
+    QUEUES.templates,
+    async () => {
+      if (!whatsapp) return { skipped: 'whatsapp not configured' };
+      try {
+        const r = await syncTemplates(db, whatsapp);
+        log.info(r, 'templates synced');
+        return r;
+      } catch (err) {
+        if (err instanceof WhatsAppApiError && err.isAuthError) {
+          log.fatal({ code: err.code }, 'WhatsApp token invalid or expired');
+          await setWhatsAppHealth(db, { ok: false, code: err.code, title: err.title });
+        }
+        throw err;
+      }
+    },
+    { connection },
+  ),
   new Worker(
     QUEUES.maintenance,
     async (job) => {
@@ -83,6 +108,9 @@ await maintenanceQueue.upsertJobScheduler(
   { pattern: '0 4 * * *', tz: env.BUSINESS_TIMEZONE },
   { name: 'purge-webhook-events' },
 );
+// every 30 min, and once right away on boot
+await templatesQueue.upsertJobScheduler('sync-templates-30m', { every: 30 * 60_000 }, { name: 'sync' });
+await templatesQueue.add('sync', {}, { removeOnComplete: 100, removeOnFail: 100 });
 
 for (const w of workers) {
   w.on('failed', (job, err) =>
@@ -95,8 +123,7 @@ log.info({ queues: workers.map((w) => w.name), whatsapp: !!whatsapp }, 'worker r
 const shutdown = async () => {
   log.info('shutting down');
   await Promise.all(workers.map((w) => w.close()));
-  await mediaQueue.close();
-  await maintenanceQueue.close();
+  await Promise.all([mediaQueue.close(), maintenanceQueue.close(), templatesQueue.close()]);
   connection.disconnect();
   pubConnection.disconnect();
   await sql.end();
