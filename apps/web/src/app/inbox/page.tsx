@@ -1,21 +1,20 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { SOCKET_EVENTS } from '@crm/shared';
 import {
   API_URL,
   api,
+  ApiError,
   mediaUrl,
   type ChatMessage,
   type ConversationDetail,
   type ConversationRow,
 } from '@/lib/api';
-import { signOut, useSession } from '@/lib/auth-client';
 import { friendlyMetaError } from '@/lib/meta-errors';
+import { AppHeader, useRequireSession } from '@/components/AppHeader';
 import { Composer } from '@/components/Composer';
-import type { WhatsAppHealth } from '@/lib/api';
 
 const FILTERS = [
   { id: 'all', label: 'Todas' },
@@ -27,6 +26,12 @@ const FILTERS = [
 type Filter = (typeof FILTERS)[number]['id'];
 
 const STATUS_LABEL = { bot: 'Bot', pending: 'Pendiente', open: 'Abierta', closed: 'Cerrada' } as const;
+const STATUS_STYLE = {
+  bot: 'bg-violet-100 text-violet-700',
+  pending: 'bg-amber-100 text-amber-800',
+  open: 'bg-emerald-100 text-emerald-800',
+  closed: 'bg-slate-100 text-slate-600',
+} as const;
 
 const timeFmt = new Intl.DateTimeFormat('es-EC', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Guayaquil' });
 const dateFmt = new Intl.DateTimeFormat('es-EC', { day: '2-digit', month: 'short', timeZone: 'America/Guayaquil' });
@@ -74,6 +79,37 @@ function Checks({ status }: { status: ChatMessage['status'] }) {
   return null;
 }
 
+/** Buttons / list rows of an interactive message the bot sent. */
+function InteractiveOptions({ payload }: { payload: Record<string, unknown> | null }) {
+  if (!payload) return null;
+  if (payload.kind === 'buttons') {
+    const buttons = (payload.buttons as { id: string; title: string }[] | undefined) ?? [];
+    return (
+      <div className="mt-1 flex flex-col gap-1">
+        {buttons.map((b) => (
+          <span key={b.id} className="rounded-md border border-emerald-200 bg-white/70 px-2 py-1 text-center text-xs text-sky-700">
+            {b.title}
+          </span>
+        ))}
+      </div>
+    );
+  }
+  if (payload.kind === 'list') {
+    const sections = (payload.sections as { rows: { id: string; title: string; description?: string }[] }[] | undefined) ?? [];
+    return (
+      <ul className="mt-1 space-y-0.5 rounded-md border border-emerald-200 bg-white/70 p-1.5 text-xs">
+        {sections.flatMap((s) => s.rows).map((r) => (
+          <li key={r.id}>
+            <span className="font-medium">{r.title}</span>
+            {r.description && <span className="text-slate-500"> · {r.description}</span>}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return null;
+}
+
 function MessageContent({ m }: { m: ChatMessage }) {
   const media = m.hasMedia ? mediaUrl(m.id) : null;
   const pendingMedia = ['image', 'audio', 'video', 'document', 'sticker'].includes(m.type) && !m.hasMedia;
@@ -103,29 +139,26 @@ function MessageContent({ m }: { m: ChatMessage }) {
       )}
       {m.type === 'reaction' && <span className="text-2xl">{m.body}</span>}
       {m.type === 'unsupported' && <p className="text-xs italic text-slate-500">Tipo de mensaje no soportado</p>}
+      {m.type === 'interactive' && m.direction === 'inbound' && <p className="text-[10px] uppercase text-slate-400">Respuesta de botón</p>}
       {m.body && m.type !== 'reaction' && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
-      {m.status === 'failed' && (
-        <p className="text-xs text-red-600">{friendlyMetaError(m.errorCode, m.errorTitle)}</p>
-      )}
+      {m.type === 'interactive' && m.direction === 'outbound' && <InteractiveOptions payload={m.payload} />}
+      {m.status === 'failed' && <p className="text-xs text-red-600">{friendlyMetaError(m.errorCode, m.errorTitle)}</p>}
     </div>
   );
 }
 
 export default function InboxPage() {
-  const router = useRouter();
-  const { data: session, isPending } = useSession();
+  const session = useRequireSession();
   const [filter, setFilter] = useState<Filter>('all');
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [connected, setConnected] = useState(false);
+  const [healthKey, setHealthKey] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
-
-  useEffect(() => {
-    if (!isPending && !session) router.replace('/login');
-  }, [isPending, session, router]);
 
   const loadList = useCallback(async () => {
     setRows(await api<ConversationRow[]>(`/api/conversations?filter=${filter}`));
@@ -135,20 +168,10 @@ export default function InboxPage() {
     const d = await api<ConversationDetail>(`/api/conversations/${id}/messages`);
     if (selectedRef.current !== id) return;
     setDetail(d);
-    // the agent is looking at it: clear the unread badge
     if (d.conversation.unreadCount > 0) {
       void api(`/api/conversations/${id}/read`, { method: 'POST' }).catch(() => {});
     }
   }, []);
-
-  const [health, setHealth] = useState<WhatsAppHealth | null>(null);
-  const loadHealth = useCallback(async () => {
-    const r = await api<{ health: WhatsAppHealth | null }>('/api/system/whatsapp/health').catch(() => null);
-    setHealth(r?.health ?? null);
-  }, []);
-  useEffect(() => {
-    if (session) void loadHealth();
-  }, [session, loadHealth]);
 
   useEffect(() => {
     if (session) void loadList();
@@ -156,6 +179,7 @@ export default function InboxPage() {
 
   useEffect(() => {
     setDetail(null);
+    setActionError(null);
     if (selectedId) void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
@@ -169,9 +193,9 @@ export default function InboxPage() {
     const socket = io(API_URL, { withCredentials: true });
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
-    const refreshOpen = (data: { conversationId?: string }) => {
+    const refreshOpen = (data: { conversationId?: string; conversation?: { id: string } }) => {
       const id = selectedRef.current;
-      if (id && data.conversationId === id) void loadDetail(id);
+      if (id && (data.conversationId === id || data.conversation?.id === id)) void loadDetail(id);
     };
     socket.on(SOCKET_EVENTS.messageNew, (d: { conversationId: string }) => {
       refreshOpen(d);
@@ -179,45 +203,40 @@ export default function InboxPage() {
     });
     socket.on(SOCKET_EVENTS.messageStatus, refreshOpen);
     socket.on(SOCKET_EVENTS.messageUpdated, refreshOpen);
-    socket.on(SOCKET_EVENTS.conversationUpdated, () => void loadList());
-    socket.on(SOCKET_EVENTS.systemAlert, () => void loadHealth());
+    socket.on(SOCKET_EVENTS.conversationUpdated, (d: { conversation?: { id: string } }) => {
+      refreshOpen(d ?? {});
+      void loadList();
+    });
+    socket.on(SOCKET_EVENTS.conversationAssigned, () => void loadList());
+    socket.on(SOCKET_EVENTS.systemAlert, () => setHealthKey((k) => k + 1));
     return () => {
       socket.disconnect();
     };
-  }, [session, loadList, loadDetail, loadHealth]);
+  }, [session, loadList, loadDetail]);
 
   const countdown = useWindowCountdown(detail?.conversation.windowExpiresAt ?? null);
 
-  if (isPending || !session) {
+  async function act(action: 'take' | 'return-to-bot' | 'close') {
+    if (!detail) return;
+    setActionError(null);
+    try {
+      await api(`/api/conversations/${detail.conversation.id}/${action}`, { method: 'POST' });
+      await Promise.all([loadDetail(detail.conversation.id), loadList()]);
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : 'No se pudo completar la acción');
+    }
+  }
+
+  if (!session) {
     return <main className="flex min-h-screen items-center justify-center text-sm text-slate-500">Cargando…</main>;
   }
 
+  const conv = detail?.conversation;
+  const mine = conv?.assignedTo === session.user.id;
+
   return (
     <div className="flex h-screen flex-col">
-      <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold">Bandeja</span>
-          <span
-            className={`inline-block h-2 w-2 rounded-full ${connected ? 'bg-emerald-500' : 'bg-slate-300'}`}
-            title={connected ? 'Tiempo real conectado' : 'Sin conexión en tiempo real'}
-          />
-        </div>
-        <div className="flex items-center gap-3 text-sm">
-          <span className="text-slate-600">{session.user.name}</span>
-          <button
-            onClick={() => void signOut().then(() => router.replace('/login'))}
-            className="rounded-md border border-slate-200 px-2 py-1 hover:bg-slate-50"
-          >
-            Salir
-          </button>
-        </div>
-      </header>
-
-      {health && !health.ok && (session.user as { role?: string }).role === 'admin' && (
-        <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
-          ⚠ La conexión con WhatsApp falló ({health.code ?? 'sin código'}): {friendlyMetaError(health.code, health.title)}
-        </div>
-      )}
+      <AppHeader connected={connected} healthKey={healthKey} />
 
       <div className="flex min-h-0 flex-1">
         {/* conversation list */}
@@ -236,9 +255,7 @@ export default function InboxPage() {
             ))}
           </nav>
           <ul className="flex-1 overflow-y-auto">
-            {rows.length === 0 && (
-              <li className="p-6 text-center text-sm text-slate-500">No hay conversaciones todavía.</li>
-            )}
+            {rows.length === 0 && <li className="p-6 text-center text-sm text-slate-500">No hay conversaciones aquí.</li>}
             {rows.map((r) => (
               <li key={r.conversation.id}>
                 <button
@@ -251,21 +268,16 @@ export default function InboxPage() {
                     <span className="truncate text-sm font-medium">{displayName(r.contact)}</span>
                     <span className="shrink-0 text-xs text-slate-400">{relativeTime(r.conversation.lastMessageAt)}</span>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs text-slate-500">{preview(r.lastMessage)}</span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {r.contact.source === 'ctwa_ad' && (
-                        <span className="rounded bg-sky-100 px-1.5 text-[10px] text-sky-700">Anuncio</span>
-                      )}
-                      <span className="rounded bg-slate-100 px-1.5 text-[10px] text-slate-600">
-                        {STATUS_LABEL[r.conversation.status]}
-                      </span>
-                      {r.conversation.unreadCount > 0 && (
-                        <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] text-white">
-                          {r.conversation.unreadCount}
-                        </span>
-                      )}
+                  <span className="truncate text-xs text-slate-500">{preview(r.lastMessage)}</span>
+                  <div className="flex items-center gap-1">
+                    <span className={`rounded px-1.5 text-[10px] ${STATUS_STYLE[r.conversation.status]}`}>
+                      {STATUS_LABEL[r.conversation.status]}
                     </span>
+                    {r.assigneeName && <span className="truncate text-[10px] text-slate-500">· {r.assigneeName}</span>}
+                    {r.contact.source === 'ctwa_ad' && <span className="rounded bg-sky-100 px-1.5 text-[10px] text-sky-700">Anuncio</span>}
+                    {r.conversation.unreadCount > 0 && (
+                      <span className="ml-auto rounded-full bg-emerald-600 px-1.5 text-[10px] text-white">{r.conversation.unreadCount}</span>
+                    )}
                   </div>
                 </button>
               </li>
@@ -275,38 +287,66 @@ export default function InboxPage() {
 
         {/* chat */}
         <section className={`${selectedId ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col bg-[#efeae2]`}>
-          {!selectedId && (
-            <div className="m-auto text-sm text-slate-500">Selecciona una conversación</div>
-          )}
+          {!selectedId && <div className="m-auto text-sm text-slate-500">Selecciona una conversación</div>}
           {selectedId && (
             <>
-              <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2">
                 <button onClick={() => setSelectedId(null)} className="text-slate-500 md:hidden" aria-label="Volver">
                   ←
                 </button>
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{detail ? displayName(detail.contact) : '…'}</p>
-                  <p className="text-xs text-slate-500">{detail ? `+${detail.contact.waId}` : ''}</p>
+                  <p className="text-xs text-slate-500">
+                    {detail ? `+${detail.contact.waId}` : ''}
+                    {conv && (
+                      <>
+                        {' · '}
+                        <span className={`rounded px-1 ${STATUS_STYLE[conv.status]}`}>{STATUS_LABEL[conv.status]}</span>
+                        {detail?.assigneeName && ` · ${detail.assigneeName}`}
+                      </>
+                    )}
+                  </p>
                 </div>
-                <span
-                  className={`ml-auto rounded px-2 py-0.5 text-xs ${
-                    countdown.open ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {countdown.label}
-                </span>
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                  <span className={`rounded px-2 py-0.5 text-xs ${countdown.open ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {countdown.label}
+                  </span>
+                  {conv && conv.status !== 'closed' && !mine && (
+                    <button onClick={() => void act('take')} className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs text-white hover:bg-emerald-700">
+                      Tomar
+                    </button>
+                  )}
+                  {conv && conv.status !== 'closed' && !conv.botActive && (
+                    <button onClick={() => void act('return-to-bot')} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-50">
+                      🤖 Devolver al bot
+                    </button>
+                  )}
+                  {conv && conv.status !== 'closed' && (
+                    <button onClick={() => void act('close')} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-50">
+                      Cerrar
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {conv?.handoffReason && !conv.botActive && conv.status !== 'closed' && (
+                <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900">
+                  🙋 Pasó a asesor: {conv.handoffReason}
+                </div>
+              )}
+              {actionError && <div className="bg-red-50 px-4 py-1.5 text-xs text-red-700">{actionError}</div>}
+
               <div className="flex-1 space-y-2 overflow-y-auto px-4 py-4">
                 {detail?.messages.map((m) => (
                   <div key={m.id} className={`flex ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}>
                     <div
                       className={`max-w-[80%] rounded-lg px-3 py-1.5 shadow-sm md:max-w-md ${
-                        m.direction === 'outbound' ? 'bg-[#d9fdd3]' : 'bg-white'
+                        m.direction === 'outbound' ? (m.senderType === 'bot' ? 'bg-[#e7f6ff]' : 'bg-[#d9fdd3]') : 'bg-white'
                       }`}
                     >
                       <MessageContent m={m} />
                       <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-slate-500">
-                        {m.senderType === 'bot' && <span>🤖</span>}
+                        {m.senderType === 'bot' && <span title="Enviado por el bot">🤖</span>}
                         <span>{timeFmt.format(new Date(m.createdAt))}</span>
                         {m.direction === 'outbound' && <Checks status={m.status} />}
                       </div>
@@ -315,14 +355,18 @@ export default function InboxPage() {
                 ))}
                 <div ref={bottomRef} />
               </div>
+
+              {conv?.botActive && conv.status !== 'closed' && (
+                <div className="border-t border-violet-200 bg-violet-50 px-4 py-1.5 text-xs text-violet-800">
+                  🤖 El bot está atendiendo. Si escribes, tomas la conversación y el bot se detiene.
+                </div>
+              )}
               {detail && (
                 <Composer
                   conversationId={detail.conversation.id}
                   windowOpen={countdown.open}
-                  disabledReason={
-                    detail.conversation.status === 'closed' ? 'La conversación está cerrada.' : null
-                  }
-                  onSent={() => void loadDetail(detail.conversation.id)}
+                  disabledReason={detail.conversation.status === 'closed' ? 'La conversación está cerrada.' : null}
+                  onSent={() => void Promise.all([loadDetail(detail.conversation.id), loadList()])}
                 />
               )}
             </>

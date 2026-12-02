@@ -77,9 +77,45 @@ export interface ConversationRow {
     lastMessageAt: string | null;
     windowExpiresAt: string | null;
     unreadCount: number;
+    handoffReason: string | null;
   };
   contact: { id: string; waId: string; name: string | null; profileName: string | null; source: string };
   lastMessage: { body: string | null; type: string | null; direction: 'inbound' | 'outbound' | null } | null;
+  assigneeName: string | null;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  description: string | null;
+  price: number;
+  imageKey: string | null;
+  imageMime: string | null;
+  sku: string | null;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export type OrderStatus = 'pending_confirmation' | 'confirmed' | 'shipped' | 'delivered' | 'rejected' | 'cancelled';
+
+export interface OrderRow {
+  order: {
+    id: string;
+    number: number;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    total: number;
+    customerName: string;
+    city: string;
+    address: string;
+    status: OrderStatus;
+    createdByType: string;
+    conversationId: string | null;
+    createdAt: string;
+  };
+  contact: { id: string; waId: string; name: string | null; profileName: string | null };
 }
 
 export interface ChatMessage {
@@ -101,6 +137,7 @@ export interface ChatMessage {
 export interface ConversationDetail {
   conversation: ConversationRow['conversation'];
   contact: ConversationRow['contact'] & { phone: string | null; referral: Record<string, unknown> | null };
+  assigneeName: string | null;
   messages: ChatMessage[];
 }
 
