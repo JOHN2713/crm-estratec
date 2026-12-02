@@ -1,18 +1,47 @@
-/** Swappable bot engine: RuleBasedBot now (Phase 3), AiSalesBot later. */
+import type { OutgoingContent } from '@crm/whatsapp';
 
-export type OutgoingMessage =
-  | { type: 'text'; body: string }
-  | { type: 'buttons'; body: string; buttons: { id: string; title: string }[] }
-  | {
-      type: 'list';
-      body: string;
-      buttonText: string;
-      sections: { title: string; rows: { id: string; title: string; description?: string }[] }[];
-    };
+/**
+ * Swappable bot engine: RuleBasedBot now, AiSalesBot (LLM + RAG + tools) later.
+ * Engines are pure decision makers: they never touch the DB or Meta. The runner
+ * persists state, sends messages through the outgoing queue and applies effects.
+ */
+
+/** Anything the bot can send. Same shape the outgoing queue understands. */
+export type OutgoingMessage = OutgoingContent;
+
+export interface BotProduct {
+  id: string;
+  name: string;
+  description: string | null;
+  price: number;
+  imageKey: string | null;
+  imageMime: string | null;
+}
+
+/** Persisted in conversations.bot_state between messages. */
+export interface BotState {
+  step:
+    | 'menu'
+    | 'browsing'
+    | 'product'
+    | 'order_qty'
+    | 'order_name'
+    | 'order_city'
+    | 'order_address'
+    | 'order_confirm';
+  /** product being viewed / ordered */
+  productId?: string;
+  /** catalog page being browsed */
+  page?: number;
+  order?: { quantity?: number; customerName?: string; city?: string; address?: string };
+  /** consecutive messages the bot did not understand */
+  misunderstood: number;
+}
 
 export interface BotContext {
   conversationId: string;
   contactId: string;
+  /** best known name (edited name or WhatsApp profile name) */
   contactName: string | null;
   message: {
     type: string;
@@ -20,15 +49,35 @@ export interface BotContext {
     /** id of a pressed interactive button / list row, if any */
     replyId: string | null;
   };
-  /** consecutive messages the bot did not understand */
-  misunderstoodCount: number;
+  /** null on the first bot turn of the conversation */
+  state: BotState | null;
+  products: BotProduct[];
+  businessName: string;
   now: Date;
 }
 
+export type BotEffect =
+  | {
+      type: 'create_order';
+      productId: string;
+      quantity: number;
+      customerName: string;
+      city: string;
+      address: string;
+    }
+  /** move the contact forward in the funnel (never backwards) */
+  | { type: 'advance_stage'; stage: 'Interesado' | 'Pedido creado' };
+
+type WithState = {
+  /** new state to persist; null clears it; undefined keeps the current one */
+  state?: BotState | null;
+  effects?: BotEffect[];
+};
+
 export type BotResult =
-  | { action: 'reply'; messages: OutgoingMessage[] }
-  | { action: 'handoff'; reason: string; messages?: OutgoingMessage[] }
-  | { action: 'noop' };
+  | ({ action: 'reply'; messages: OutgoingMessage[] } & WithState)
+  | ({ action: 'handoff'; reason: string; messages?: OutgoingMessage[] } & WithState)
+  | ({ action: 'noop' } & WithState);
 
 export interface BotEngine {
   handle(ctx: BotContext): Promise<BotResult>;
