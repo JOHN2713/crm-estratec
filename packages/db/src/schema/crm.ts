@@ -57,7 +57,12 @@ export const contacts = pgTable(
     blocked: boolean().notNull().default(false),
     ...timestamps,
   },
-  (t) => [index().on(t.waId), index().on(t.pipelineStageId)],
+  (t) => [
+    index().on(t.waId),
+    index().on(t.pipelineStageId),
+    // contacts list and kanban are sorted by most recent customer message
+    index('contacts_last_inbound_at_index').on(sql`${t.lastInboundAt} desc nulls last`),
+  ],
 );
 
 export const tags = pgTable('tags', {
@@ -103,6 +108,8 @@ export const conversations = pgTable(
   (t) => [
     index().on(t.status, t.assignedTo),
     index().on(t.contactId),
+    // inbox list is sorted by last activity
+    index('conversations_last_message_at_index').on(sql`${t.lastMessageAt} desc nulls last`),
     // at most one non-closed conversation per contact
     uniqueIndex('conversations_one_open_per_contact')
       .on(t.contactId)
@@ -189,7 +196,11 @@ export const activityLog = pgTable(
     data: jsonb(),
     ...timestamps,
   },
-  (t) => [index().on(t.entityType, t.entityId)],
+  (t) => [
+    index().on(t.entityType, t.entityId),
+    // contact history looks up several entity ids at once (contact + its orders + conversations)
+    index('activity_log_entity_id_created_at_index').on(t.entityId, t.createdAt),
+  ],
 );
 
 export const webhookEvents = pgTable(
