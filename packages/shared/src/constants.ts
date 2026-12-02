@@ -13,6 +13,16 @@ export const SOCKET_EVENTS = {
   messageUpdated: 'message:updated',
   conversationUpdated: 'conversation:updated',
   conversationAssigned: 'conversation:assigned',
+  /** admin-facing alerts (e.g. Meta token expired) */
+  systemAlert: 'system:alert',
+} as const;
+
+/** Default BullMQ options for the outgoing queue (used by API and worker). */
+export const OUTGOING_JOB_OPTIONS = {
+  attempts: 6,
+  backoff: { type: 'meta' },
+  removeOnComplete: 1000,
+  removeOnFail: 5000,
 } as const;
 
 export type SocketEvent = (typeof SOCKET_EVENTS)[keyof typeof SOCKET_EVENTS];
