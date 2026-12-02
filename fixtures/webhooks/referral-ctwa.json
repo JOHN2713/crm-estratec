@@ -1,0 +1,49 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "200000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "593987595825",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "María Pérez"
+                },
+                "wa_id": "593987000111"
+              }
+            ],
+            "messages": [
+              {
+                "from": "593987000111",
+                "timestamp": "1764700000",
+                "id": "wamid.CTWA001",
+                "type": "text",
+                "text": {
+                  "body": "¡Hola! Quiero más información sobre esto."
+                },
+                "referral": {
+                  "source_url": "https://fb.me/abc",
+                  "source_id": "120200000000000",
+                  "source_type": "ad",
+                  "headline": "Envío gratis a todo Ecuador",
+                  "body": "Paga contra entrega",
+                  "media_type": "image",
+                  "image_url": "https://example.com/ad.jpg",
+                  "ctwa_clid": "ARAkLmn0pQ"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
