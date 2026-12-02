@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { contacts, conversations, messages } from '@crm/db';
+import { contacts, conversations, messages, users } from '@crm/db';
 import { getSessionUser, type SessionUser } from '../auth';
 import type { AppDeps } from '../app';
 
@@ -67,9 +67,11 @@ export async function apiRoutes(app: FastifyInstance, deps: AppDeps) {
         lastBody: lastMessage.body,
         lastType: lastMessage.type,
         lastDirection: lastMessage.direction,
+        assigneeName: users.name,
       })
       .from(conversations)
       .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+      .leftJoin(users, eq(users.id, conversations.assignedTo))
       .leftJoinLateral(lastMessage, sql`true`)
       .where(where)
       .orderBy(sql`${conversations.lastMessageAt} desc nulls last`)
@@ -84,9 +86,10 @@ export async function apiRoutes(app: FastifyInstance, deps: AppDeps) {
   app.get('/api/conversations/:id/messages', async (req, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
     const [conv] = await db
-      .select({ conversation: conversations, contact: contacts })
+      .select({ conversation: conversations, contact: contacts, assigneeName: users.name })
       .from(conversations)
       .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+      .leftJoin(users, eq(users.id, conversations.assignedTo))
       .where(eq(conversations.id, id));
     if (!conv) return reply.code(404).send({ error: 'not found' });
 

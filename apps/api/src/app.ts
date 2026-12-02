@@ -8,6 +8,7 @@ import type { Env } from '@crm/shared/env';
 import type { WhatsAppClient } from '@crm/whatsapp';
 import { toFetchHeaders, type Auth } from './auth';
 import { apiRoutes } from './routes/api';
+import { crmRoutes } from './routes/crm';
 import { messagingRoutes } from './routes/messaging';
 import { webhookRoutes } from './routes/webhook';
 
@@ -75,6 +76,7 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
   await app.register(async (scope) => webhookRoutes(scope, deps));
   await app.register(async (scope) => apiRoutes(scope, deps));
   await app.register(async (scope) => messagingRoutes(scope, deps));
+  await app.register(async (scope) => crmRoutes(scope, deps));
 
   return app;
 }

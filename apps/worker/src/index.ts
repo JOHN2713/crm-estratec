@@ -2,9 +2,9 @@ import { Queue, Worker } from 'bullmq';
 import { lt } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
-import { LocalStorageDriver, setWhatsAppHealth, syncTemplates } from '@crm/core';
+import { LocalStorageDriver, RuleBasedBot, setWhatsAppHealth, syncTemplates } from '@crm/core';
 import { createDb, webhookEvents } from '@crm/db';
-import { createPublisher, QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
+import { createPublisher, OUTGOING_JOB_OPTIONS, QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
 import { loadEnv, requireWhatsAppEnv, resolveFromRoot } from '@crm/shared/env';
 import { WhatsAppApiError, WhatsAppClient } from '@crm/whatsapp';
 import { createIncomingProcessor } from './processors/incoming';
@@ -42,6 +42,7 @@ try {
 }
 
 const mediaQueue = new Queue(QUEUES.media, { connection });
+const outgoingQueue = new Queue(QUEUES.outgoing, { connection });
 const maintenanceQueue = new Queue(QUEUES.maintenance, { connection });
 const templatesQueue = new Queue(QUEUES.templates, { connection });
 
@@ -55,6 +56,15 @@ const workers = [
       mediaQueue,
       whatsapp,
       phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID ?? null,
+      bot: whatsapp
+        ? {
+            db,
+            engine: new RuleBasedBot(),
+            publisher,
+            enqueueOutgoing: (messageId) =>
+              outgoingQueue.add('send', { messageId }, { ...OUTGOING_JOB_OPTIONS, jobId: messageId }),
+          }
+        : null,
     }),
     // concurrency 1 keeps per-contact ordering simple at this scale
     { connection, concurrency: 1 },
@@ -123,7 +133,7 @@ log.info({ queues: workers.map((w) => w.name), whatsapp: !!whatsapp }, 'worker r
 const shutdown = async () => {
   log.info('shutting down');
   await Promise.all(workers.map((w) => w.close()));
-  await Promise.all([mediaQueue.close(), maintenanceQueue.close(), templatesQueue.close()]);
+  await Promise.all([mediaQueue.close(), outgoingQueue.close(), maintenanceQueue.close(), templatesQueue.close()]);
   connection.disconnect();
   pubConnection.disconnect();
   await sql.end();

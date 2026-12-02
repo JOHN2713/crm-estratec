@@ -1,0 +1,205 @@
+import { and, asc, desc, eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { drainQueue } from '@crm/core';
+import { activityLog, contacts, conversations, orders, products, users } from '@crm/db';
+import { SOCKET_EVENTS } from '@crm/shared';
+import { getSessionUser } from '../auth';
+import type { AppDeps } from '../app';
+
+const ProductBody = z.object({
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(1000).nullish(),
+  price: z.coerce.number().positive().max(100_000),
+  imageKey: z
+    .string()
+    .regex(/^outbound\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.(jpg|png)$/, 'La foto debe ser JPG o PNG')
+    .nullish(),
+  imageMime: z.enum(['image/jpeg', 'image/png']).nullish(),
+  sku: z.string().trim().max(60).nullish(),
+  isActive: z.boolean().default(true),
+  sortOrder: z.coerce.number().int().min(0).max(10_000).default(0),
+});
+
+/** Conversation actions, agent presence, products and orders. Requires a session. */
+export async function crmRoutes(app: FastifyInstance, deps: AppDeps) {
+  const { db, auth, publisher, storage } = deps;
+
+  app.addHook('preHandler', async (req, reply) => {
+    const user = await getSessionUser(auth, req.headers);
+    if (!user) return reply.code(401).send({ error: 'unauthorized' });
+    req.user = user;
+  });
+
+  const log = (conversationId: string, action: string, actorId: string, data: Record<string, unknown> = {}) =>
+    db.insert(activityLog).values({ entityType: 'conversation', entityId: conversationId, action, actorType: 'user', actorId, data });
+
+  const emitConversation = async (conversation: typeof conversations.$inferSelect) => {
+    await publisher.emit(SOCKET_EVENTS.conversationUpdated, { conversation }, { userId: conversation.assignedTo });
+  };
+
+  // ---------------- presence ----------------
+
+  app.get('/api/me/presence', async (req) => {
+    const [u] = await db.select({ isOnline: users.isOnline }).from(users).where(eq(users.id, req.user!.id));
+    return { online: u?.isOnline ?? false };
+  });
+
+  app.post('/api/me/presence', async (req) => {
+    const { online } = z.object({ online: z.boolean() }).parse(req.body);
+    await db.update(users).set({ isOnline: online }).where(eq(users.id, req.user!.id));
+    let assigned: { conversationId: string; userId: string }[] = [];
+    if (online) {
+      // pick up conversations that were waiting in the general queue
+      assigned = await drainQueue(db);
+      for (const a of assigned) {
+        await publisher.emit(SOCKET_EVENTS.conversationAssigned, a, { userId: a.userId });
+      }
+      if (assigned.length) await publisher.emit(SOCKET_EVENTS.conversationUpdated, { reason: 'queue_drained' });
+    }
+    return { online, assigned: assigned.length };
+  });
+
+  app.get('/api/users', async () =>
+    db
+      .select({ id: users.id, name: users.name, role: users.role, isOnline: users.isOnline, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.isActive, true))
+      .orderBy(asc(users.name)),
+  );
+
+  // ---------------- conversation actions ----------------
+
+  app.post('/api/conversations/:id/take', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const me = req.user!;
+    const [c] = await db
+      .update(conversations)
+      .set({ assignedTo: me.id, status: 'open', botActive: false, botState: null, unreadCount: 0 })
+      .where(and(eq(conversations.id, id)))
+      .returning();
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    await log(id, 'conversation.taken', me.id);
+    await emitConversation(c);
+    return c;
+  });
+
+  app.post('/api/conversations/:id/return-to-bot', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const [c] = await db
+      .update(conversations)
+      .set({ botActive: true, status: 'bot', assignedTo: null, botState: null, handoffReason: null, unreadCount: 0 })
+      .where(eq(conversations.id, id))
+      .returning();
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    await log(id, 'conversation.returned_to_bot', req.user!.id);
+    await emitConversation(c);
+    return c;
+  });
+
+  app.post('/api/conversations/:id/close', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const [c] = await db
+      .update(conversations)
+      .set({ status: 'closed', botActive: false, botState: null, unreadCount: 0 })
+      .where(eq(conversations.id, id))
+      .returning();
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    await log(id, 'conversation.closed', req.user!.id);
+    await emitConversation(c);
+    return c;
+  });
+
+  app.post('/api/conversations/:id/assign', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const { userId } = z.object({ userId: z.uuid() }).parse(req.body);
+    if (req.user!.role !== 'admin' && userId !== req.user!.id) return reply.code(403).send({ error: 'forbidden' });
+    const [target] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.isActive, true)));
+    if (!target) return reply.code(404).send({ error: 'user not found' });
+    const [c] = await db
+      .update(conversations)
+      .set({ assignedTo: userId, status: 'open', botActive: false, botState: null })
+      .where(eq(conversations.id, id))
+      .returning();
+    if (!c) return reply.code(404).send({ error: 'not found' });
+    await log(id, 'conversation.assigned', req.user!.id, { strategy: 'manual', userId, userName: target.name });
+    await publisher.emit(SOCKET_EVENTS.conversationAssigned, { conversationId: id, userId }, { userId });
+    await emitConversation(c);
+    return c;
+  });
+
+  // ---------------- products ----------------
+
+  app.get('/api/products', async () =>
+    db.select().from(products).orderBy(asc(products.sortOrder), asc(products.name)),
+  );
+
+  app.post('/api/products', async (req, reply) => {
+    const parsed = ProductBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_body', issues: parsed.error.issues });
+    const [p] = await db.insert(products).values(parsed.data).returning();
+    return reply.code(201).send(p);
+  });
+
+  app.put('/api/products/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const parsed = ProductBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_body', issues: parsed.error.issues });
+    const [p] = await db.update(products).set(parsed.data).where(eq(products.id, id)).returning();
+    if (!p) return reply.code(404).send({ error: 'not found' });
+    return p;
+  });
+
+  app.delete('/api/products/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    // soft delete keeps order history intact
+    const [p] = await db.update(products).set({ isActive: false }).where(eq(products.id, id)).returning();
+    if (!p) return reply.code(404).send({ error: 'not found' });
+    return p;
+  });
+
+  app.get('/api/products/:id/image', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const [p] = await db.select().from(products).where(eq(products.id, id));
+    if (!p?.imageKey) return reply.code(404).send({ error: 'no image' });
+    const file = await storage.get(p.imageKey);
+    if (!file) return reply.code(404).send({ error: 'image file missing' });
+    return reply
+      .header('Content-Type', p.imageMime ?? 'image/jpeg')
+      .header('Content-Length', file.size)
+      .header('Cache-Control', 'private, max-age=300')
+      .send(file.stream);
+  });
+
+  // ---------------- orders ----------------
+
+  app.get('/api/orders', async () =>
+    db
+      .select({
+        order: orders,
+        contact: { id: contacts.id, waId: contacts.waId, name: contacts.name, profileName: contacts.profileName },
+      })
+      .from(orders)
+      .innerJoin(contacts, eq(contacts.id, orders.contactId))
+      .orderBy(desc(orders.createdAt))
+      .limit(300),
+  );
+
+  app.patch('/api/orders/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const { status } = z
+      .object({ status: z.enum(['pending_confirmation', 'confirmed', 'shipped', 'delivered', 'rejected', 'cancelled']) })
+      .parse(req.body);
+    const [o] = await db.update(orders).set({ status }).where(eq(orders.id, id)).returning();
+    if (!o) return reply.code(404).send({ error: 'not found' });
+    await db.insert(activityLog).values({
+      entityType: 'order',
+      entityId: id,
+      action: 'order.status_changed',
+      actorType: 'user',
+      actorId: req.user!.id,
+      data: { status },
+    });
+    return o;
+  });
+}

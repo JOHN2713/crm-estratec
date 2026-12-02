@@ -12,7 +12,8 @@
     "typecheck": "turbo run typecheck",
     "db:generate": "pnpm --filter @crm/db db:generate",
     "db:migrate": "pnpm --filter @crm/db db:migrate",
-    "db:seed": "pnpm --filter @crm/db db:seed"
+    "db:seed": "pnpm --filter @crm/db db:seed",
+    "user:create": "pnpm --filter @crm/db user:create"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

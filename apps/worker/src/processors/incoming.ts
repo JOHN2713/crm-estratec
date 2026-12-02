@@ -2,7 +2,14 @@ import { UnrecoverableError, type Job, type Queue } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { ZodError } from 'zod';
-import { applyStatusUpdate, applyTemplateStatusUpdate, processInboundMessage } from '@crm/core';
+import {
+  applyStatusUpdate,
+  applyTemplateStatusUpdate,
+  handoffConversation,
+  processInboundMessage,
+  runBot,
+  type BotRunnerDeps,
+} from '@crm/core';
 import { webhookEvents, type Db } from '@crm/db';
 import { SOCKET_EVENTS } from '@crm/shared';
 import { parseWebhook, type WhatsAppClient } from '@crm/whatsapp';
@@ -16,10 +23,12 @@ export interface IncomingDeps {
   /** null while Meta credentials are not configured */
   whatsapp: WhatsAppClient | null;
   phoneNumberId: string | null;
+  /** null disables the bot (e.g. WhatsApp not configured) */
+  bot: BotRunnerDeps | null;
 }
 
 export function createIncomingProcessor(deps: IncomingDeps) {
-  const { db, log, publisher, mediaQueue, whatsapp, phoneNumberId } = deps;
+  const { db, log, publisher, mediaQueue, whatsapp, phoneNumberId, bot } = deps;
 
   return async (job: Job<{ eventId: string }>) => {
     const { eventId } = job.data;
@@ -60,8 +69,10 @@ export function createIncomingProcessor(deps: IncomingDeps) {
         }
 
         if (whatsapp && message.type !== 'reaction') {
-          // Blue checks for the customer. Not critical: never fail the job for it.
-          whatsapp.markAsRead(msg.wamid).catch((err: unknown) => log.warn({ err }, 'markAsRead failed'));
+          // Blue checks (+ "typing…" when the bot will answer). Not critical: never fail the job for it.
+          whatsapp
+            .markAsRead(msg.wamid, { typing: conversation.botActive })
+            .catch((err: unknown) => log.warn({ err }, 'markAsRead failed'));
         }
 
         const { raw: _raw, ...publicMessage } = message;
@@ -73,7 +84,23 @@ export function createIncomingProcessor(deps: IncomingDeps) {
           { conversation, contact: { id: contact.id, waId: contact.waId, name: contact.name, profileName: contact.profileName } },
           { userId: conversation.assignedTo },
         );
-        // Phase 3: if conversation.botActive → BotEngine.handle(); else notify assigned agent.
+        if (conversation.botActive && bot) {
+          try {
+            const r = await runBot(bot, {
+              conversationId: conversation.id,
+              contactId: contact.id,
+              type: message.type,
+              body: message.body,
+              payload: message.payload,
+            });
+            log.info({ conversationId: conversation.id, action: r.action }, 'bot handled message');
+          } catch (err) {
+            // A bot failure must not lose the customer: hand the chat to a human.
+            log.error({ err, conversationId: conversation.id }, 'bot failed, handing off');
+            await handoffConversation(db, conversation.id, 'Error interno del bot').catch(() => {});
+          }
+        }
+        // bot inactive: unread_count was incremented and the assigned agent got conversation:updated
       }
 
       for (const status of parsed.statuses) {
