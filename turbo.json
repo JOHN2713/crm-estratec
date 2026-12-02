@@ -3,6 +3,7 @@
   "ui": "stream",
   "tasks": {
     "dev": { "cache": false, "persistent": true },
+    "start": { "cache": false, "persistent": true },
     "build": { "dependsOn": ["^build"], "outputs": [".next/**", "!.next/cache/**", "dist/**"] },
     "test": {},
     "lint": {},
