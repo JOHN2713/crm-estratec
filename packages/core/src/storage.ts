@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, normalize, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 
@@ -7,6 +8,7 @@ import type { Readable } from 'node:stream';
 export interface StorageDriver {
   put(key: string, data: Buffer, mime: string): Promise<void>;
   get(key: string): Promise<{ stream: Readable; size: number } | null>;
+  read(key: string): Promise<Buffer | null>;
 }
 
 export class LocalStorageDriver implements StorageDriver {
@@ -22,6 +24,14 @@ export class LocalStorageDriver implements StorageDriver {
     const path = this.resolve(key);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, data);
+  }
+
+  async read(key: string) {
+    try {
+      return await readFile(this.resolve(key));
+    } catch {
+      return null;
+    }
   }
 
   async get(key: string) {
@@ -58,6 +68,23 @@ const EXT_BY_MIME: Record<string, string> = {
 export function extensionForMime(mime: string | null | undefined): string {
   const base = mime?.split(';')[0]?.trim().toLowerCase() ?? '';
   return EXT_BY_MIME[base] ?? 'bin';
+}
+
+/** Agent uploads: storage/outbound/{yyyy}/{mm}/{uuid}.{ext} */
+export function uploadKey(mime: string | null, at = new Date()): string {
+  const yyyy = String(at.getUTCFullYear());
+  const mm = String(at.getUTCMonth() + 1).padStart(2, '0');
+  return `outbound/${yyyy}/${mm}/${randomUUID()}.${extensionForMime(mime)}`;
+}
+
+/** Which WhatsApp media type a MIME type is sent as, plus Meta's size limits. */
+export function whatsappMediaTypeFor(mime: string): { type: 'image' | 'audio' | 'video' | 'document' | 'sticker'; maxBytes: number } {
+  const m = mime.split(';')[0]!.trim().toLowerCase();
+  // Meta only takes JPEG/PNG as images; anything else (webp, heic...) goes as a document.
+  if (m === 'image/jpeg' || m === 'image/png') return { type: 'image', maxBytes: 5 * 1024 * 1024 };
+  if (m.startsWith('audio/')) return { type: 'audio', maxBytes: 16 * 1024 * 1024 };
+  if (m === 'video/mp4' || m === 'video/3gpp') return { type: 'video', maxBytes: 16 * 1024 * 1024 };
+  return { type: 'document', maxBytes: 100 * 1024 * 1024 };
 }
 
 /** storage/{yyyy}/{mm}/{wamid}.{ext} */

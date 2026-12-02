@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql, TransactionRollbackError } from 'drizzle-orm';
 import { contacts, conversations, messages, type Db } from '@crm/db';
 import type { InboundMessage } from '@crm/whatsapp';
 import { computeWindowExpiry } from './window';
@@ -122,7 +122,7 @@ export async function processInboundMessage(db: Db, msg: InboundMessage): Promis
       conversationCreated,
     };
   }).catch((err: unknown) => {
-    if (err instanceof Error && err.name === 'TransactionRollbackError') return { duplicate: true } as const;
+    if (err instanceof TransactionRollbackError) return { duplicate: true } as const;
     throw err;
   });
 }
