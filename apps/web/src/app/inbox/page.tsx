@@ -207,30 +207,42 @@ export default function InboxPage() {
       ].sort((a, b) => a.at - b.at)
     : [];
 
-  // realtime
+  // realtime — one inbound message fires several events (message:new, conversation:updated…);
+  // coalesce them so the list and the open chat reload once per burst, not once per event.
   useEffect(() => {
     if (!session) return;
+    let listTimer: ReturnType<typeof setTimeout> | undefined;
+    let detailTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleList = () => {
+      clearTimeout(listTimer);
+      listTimer = setTimeout(() => void loadList(), 250);
+    };
+    const refreshOpen = (data: { conversationId?: string; conversation?: { id: string } }) => {
+      const id = selectedRef.current;
+      if (!id || (data.conversationId !== id && data.conversation?.id !== id)) return;
+      clearTimeout(detailTimer);
+      detailTimer = setTimeout(() => void loadDetail(id), 150);
+    };
+
     const socket = io(API_URL, { withCredentials: true });
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
-    const refreshOpen = (data: { conversationId?: string; conversation?: { id: string } }) => {
-      const id = selectedRef.current;
-      if (id && (data.conversationId === id || data.conversation?.id === id)) void loadDetail(id);
-    };
     socket.on(SOCKET_EVENTS.messageNew, (d: { conversationId: string }) => {
       refreshOpen(d);
-      void loadList();
+      scheduleList();
     });
     socket.on(SOCKET_EVENTS.messageStatus, refreshOpen);
     socket.on(SOCKET_EVENTS.messageUpdated, refreshOpen);
     socket.on(SOCKET_EVENTS.conversationUpdated, (d: { conversation?: { id: string }; contactId?: string }) => {
       refreshOpen(d ?? {});
       if (d?.contactId) setPanelKey((k) => k + 1);
-      void loadList();
+      scheduleList();
     });
-    socket.on(SOCKET_EVENTS.conversationAssigned, () => void loadList());
+    socket.on(SOCKET_EVENTS.conversationAssigned, scheduleList);
     socket.on(SOCKET_EVENTS.systemAlert, () => setHealthKey((k) => k + 1));
     return () => {
+      clearTimeout(listTimer);
+      clearTimeout(detailTimer);
       socket.disconnect();
     };
   }, [session, loadList, loadDetail]);
