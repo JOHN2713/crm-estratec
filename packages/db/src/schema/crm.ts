@@ -96,6 +96,8 @@ export const conversations = pgTable(
     lastInboundAt: timestamp({ withTimezone: true }),
     windowExpiresAt: timestamp({ withTimezone: true }),
     unreadCount: integer().notNull().default(0),
+    /** RuleBasedBot position in the conversation (step, draft order, misunderstood count) */
+    botState: jsonb(),
     ...timestamps,
   },
   (t) => [

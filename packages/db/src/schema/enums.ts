@@ -37,3 +37,11 @@ export const templateStatus = pgEnum('template_status', [
   'DISABLED',
 ]);
 export const actorType = pgEnum('actor_type', ['user', 'bot', 'system', 'contact']);
+export const orderStatus = pgEnum('order_status', [
+  'pending_confirmation',
+  'confirmed',
+  'shipped',
+  'delivered',
+  'rejected',
+  'cancelled',
+]);

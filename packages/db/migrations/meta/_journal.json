@@ -15,6 +15,13 @@
       "when": 1796226168707,
       "tag": "0001_awesome_mac_gargan",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796231137890,
+      "tag": "0002_fearless_golden_guardian",
+      "breakpoints": true
     }
   ]
 }

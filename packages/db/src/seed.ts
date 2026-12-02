@@ -20,18 +20,19 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   business_hours: {
     timezone: 'America/Guayaquil',
     days: {
-      mon: [['08:00', '18:00']],
-      tue: [['08:00', '18:00']],
-      wed: [['08:00', '18:00']],
-      thu: [['08:00', '18:00']],
-      fri: [['08:00', '18:00']],
-      sat: [['09:00', '13:00']],
+      mon: [['08:00', '22:00']],
+      tue: [['08:00', '22:00']],
+      wed: [['08:00', '22:00']],
+      thu: [['08:00', '22:00']],
+      fri: [['08:00', '22:00']],
+      sat: [],
       sun: [],
     },
   },
   out_of_hours_message:
-    '¡Hola! Gracias por escribirnos 🙌 Nuestro horario de atención es de lunes a viernes de 8:00 a 18:00 y sábados de 9:00 a 13:00. Te responderemos apenas estemos disponibles.',
+    'Nuestros asesores atienden de lunes a viernes de 8:00 a 22:00 🕗 Ya dejamos tu mensaje en la fila y te escribiremos apenas estemos disponibles. Mientras tanto, puedes escribir *menu* para ver productos o hacer tu pedido 😊',
   assignment_strategy: 'round_robin',
+  business_name: 'Estratec',
 };
 
 const { db, sql } = createDb();
