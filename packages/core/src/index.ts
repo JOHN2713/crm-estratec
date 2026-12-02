@@ -3,6 +3,7 @@ export * from './bot/rule-based';
 export * from './bot/runner';
 export * from './bot/types';
 export * from './commerce';
+export * from './crm';
 export * from './hours';
 export * from './inbound';
 export * from './outbound';

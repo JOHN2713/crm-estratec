@@ -3,6 +3,7 @@
  * (single place for API version, auth, error mapping and retry classification).
  */
 import { buildMessageRequest, type OutgoingContent } from './outgoing';
+import { buildTemplateCreateRequest, type NewTemplateInput } from './template-create';
 
 export interface WhatsAppConfig {
   graphApiVersion: string;
@@ -238,6 +239,15 @@ export class WhatsAppClient {
       next = page.paging?.next;
     }
     return out;
+  }
+
+  /** Submits a new template for Meta's review. It starts as PENDING. */
+  createTemplate(input: NewTemplateInput) {
+    return this.request<{ id: string; status: string; category: string }>(
+      'POST',
+      `${this.cfg.businessAccountId}/message_templates`,
+      buildTemplateCreateRequest(input),
+    );
   }
 
   /** Phone number health (used by the admin "connection status"). */
