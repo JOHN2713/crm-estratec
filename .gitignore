@@ -1,0 +1,12 @@
+node_modules
+.turbo
+.next
+dist
+.env
+.env.*
+!.env.example
+storage/*
+!storage/.gitkeep
+*.log
+next-env.d.ts
+*.tsbuildinfo
