@@ -13,6 +13,9 @@ import {
   type ConversationRow,
 } from '@/lib/api';
 import { signOut, useSession } from '@/lib/auth-client';
+import { friendlyMetaError } from '@/lib/meta-errors';
+import { Composer } from '@/components/Composer';
+import type { WhatsAppHealth } from '@/lib/api';
 
 const FILTERS = [
   { id: 'all', label: 'Todas' },
@@ -101,7 +104,9 @@ function MessageContent({ m }: { m: ChatMessage }) {
       {m.type === 'reaction' && <span className="text-2xl">{m.body}</span>}
       {m.type === 'unsupported' && <p className="text-xs italic text-slate-500">Tipo de mensaje no soportado</p>}
       {m.body && m.type !== 'reaction' && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
-      {m.errorTitle && <p className="text-xs text-red-600">{m.errorTitle}</p>}
+      {m.status === 'failed' && (
+        <p className="text-xs text-red-600">{friendlyMetaError(m.errorCode, m.errorTitle)}</p>
+      )}
     </div>
   );
 }
@@ -128,8 +133,22 @@ export default function InboxPage() {
 
   const loadDetail = useCallback(async (id: string) => {
     const d = await api<ConversationDetail>(`/api/conversations/${id}/messages`);
-    if (selectedRef.current === id) setDetail(d);
+    if (selectedRef.current !== id) return;
+    setDetail(d);
+    // the agent is looking at it: clear the unread badge
+    if (d.conversation.unreadCount > 0) {
+      void api(`/api/conversations/${id}/read`, { method: 'POST' }).catch(() => {});
+    }
   }, []);
+
+  const [health, setHealth] = useState<WhatsAppHealth | null>(null);
+  const loadHealth = useCallback(async () => {
+    const r = await api<{ health: WhatsAppHealth | null }>('/api/system/whatsapp/health').catch(() => null);
+    setHealth(r?.health ?? null);
+  }, []);
+  useEffect(() => {
+    if (session) void loadHealth();
+  }, [session, loadHealth]);
 
   useEffect(() => {
     if (session) void loadList();
@@ -161,10 +180,11 @@ export default function InboxPage() {
     socket.on(SOCKET_EVENTS.messageStatus, refreshOpen);
     socket.on(SOCKET_EVENTS.messageUpdated, refreshOpen);
     socket.on(SOCKET_EVENTS.conversationUpdated, () => void loadList());
+    socket.on(SOCKET_EVENTS.systemAlert, () => void loadHealth());
     return () => {
       socket.disconnect();
     };
-  }, [session, loadList, loadDetail]);
+  }, [session, loadList, loadDetail, loadHealth]);
 
   const countdown = useWindowCountdown(detail?.conversation.windowExpiresAt ?? null);
 
@@ -192,6 +212,12 @@ export default function InboxPage() {
           </button>
         </div>
       </header>
+
+      {health && !health.ok && (session.user as { role?: string }).role === 'admin' && (
+        <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
+          ⚠ La conexión con WhatsApp falló ({health.code ?? 'sin código'}): {friendlyMetaError(health.code, health.title)}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1">
         {/* conversation list */}
@@ -289,9 +315,16 @@ export default function InboxPage() {
                 ))}
                 <div ref={bottomRef} />
               </div>
-              <div className="border-t border-slate-200 bg-white px-4 py-3 text-center text-xs text-slate-500">
-                El envío de mensajes llega en la Fase 2.
-              </div>
+              {detail && (
+                <Composer
+                  conversationId={detail.conversation.id}
+                  windowOpen={countdown.open}
+                  disabledReason={
+                    detail.conversation.status === 'closed' ? 'La conversación está cerrada.' : null
+                  }
+                  onSent={() => void loadDetail(detail.conversation.id)}
+                />
+              )}
             </>
           )}
         </section>

@@ -1,9 +1,23 @@
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly body: { error?: string; message?: string; missing?: string[] } = {},
+  ) {
     super(message);
   }
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  let body: { error?: string; message?: string } = {};
+  try {
+    body = (await res.json()) as typeof body;
+  } catch {
+    /* empty */
+  }
+  return new ApiError(res.status, body.message ?? `${res.status} ${res.statusText}`, body);
 }
 
 /** Fetch JSON from the API with the session cookie. */
@@ -13,11 +27,42 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     credentials: 'include',
     headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
   });
-  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  if (!res.ok) throw await toApiError(res);
   return (await res.json()) as T;
 }
 
 export const mediaUrl = (messageId: string) => `${API_URL}/api/media/${messageId}`;
+
+export interface UploadResult {
+  key: string;
+  mime: string;
+  mediaType: 'image' | 'audio' | 'video' | 'document' | 'sticker';
+  size: number;
+  filename: string | null;
+}
+
+/** Uploads a file as raw bytes (the API stores it; the worker sends it to Meta). */
+export async function uploadFile(file: File): Promise<UploadResult> {
+  const res = await fetch(`${API_URL}/api/uploads?filename=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  if (!res.ok) throw await toApiError(res);
+  return (await res.json()) as UploadResult;
+}
+
+export type SendPayload =
+  | { type: 'text'; body: string }
+  | { type: 'media'; key: string; mime: string; filename?: string; caption?: string }
+  | { type: 'template'; templateId: string; values: { header?: Record<string, string>; body?: Record<string, string> } };
+
+export const sendMessage = (conversationId: string, payload: SendPayload) =>
+  api<{ message: ChatMessage }>(`/api/conversations/${conversationId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 
 // ---- response types ----
 
@@ -57,4 +102,22 @@ export interface ConversationDetail {
   conversation: ConversationRow['conversation'];
   contact: ConversationRow['contact'] & { phone: string | null; referral: Record<string, unknown> | null };
   messages: ChatMessage[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  language: string;
+  category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION';
+  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'PAUSED' | 'DISABLED';
+  components: unknown[];
+  variables: { header: string[]; body: string[]; named: boolean };
+  preview: string;
+}
+
+export interface WhatsAppHealth {
+  ok: boolean;
+  code: number | null;
+  title: string | null;
+  at: string;
 }
