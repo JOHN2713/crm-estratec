@@ -15,6 +15,11 @@ import {
 import { friendlyMetaError } from '@/lib/meta-errors';
 import { AppHeader, useRequireSession } from '@/components/AppHeader';
 import { Composer } from '@/components/Composer';
+import { ContactPanel } from '@/components/ContactPanel';
+import { formatWhatsApp } from '@/lib/whatsapp-format';
+import type { Note } from '@/lib/api';
+
+type TimelineItem = { kind: 'message'; at: number; m: ChatMessage } | { kind: 'note'; at: number; n: Note };
 
 const FILTERS = [
   { id: 'all', label: 'Todas' },
@@ -140,7 +145,7 @@ function MessageContent({ m }: { m: ChatMessage }) {
       {m.type === 'reaction' && <span className="text-2xl">{m.body}</span>}
       {m.type === 'unsupported' && <p className="text-xs italic text-slate-500">Tipo de mensaje no soportado</p>}
       {m.type === 'interactive' && m.direction === 'inbound' && <p className="text-[10px] uppercase text-slate-400">Respuesta de botón</p>}
-      {m.body && m.type !== 'reaction' && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
+      {m.body && m.type !== 'reaction' && <p className="whitespace-pre-wrap break-words text-sm">{formatWhatsApp(m.body)}</p>}
       {m.type === 'interactive' && m.direction === 'outbound' && <InteractiveOptions payload={m.payload} />}
       {m.status === 'failed' && <p className="text-xs text-red-600">{friendlyMetaError(m.errorCode, m.errorTitle)}</p>}
     </div>
@@ -156,6 +161,8 @@ export default function InboxPage() {
   const [connected, setConnected] = useState(false);
   const [healthKey, setHealthKey] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showPanel, setShowPanel] = useState(true);
+  const [panelKey, setPanelKey] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selectedId;
@@ -177,6 +184,12 @@ export default function InboxPage() {
     if (session) void loadList();
   }, [session, loadList]);
 
+  // deep link: /inbox?c=<conversationId> (e.g. from Contacts)
+  useEffect(() => {
+    const c = new URLSearchParams(window.location.search).get('c');
+    if (c) setSelectedId(c);
+  }, []);
+
   useEffect(() => {
     setDetail(null);
     setActionError(null);
@@ -185,7 +198,14 @@ export default function InboxPage() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [detail?.messages.length]);
+  }, [detail?.messages.length, detail?.notes.length]);
+
+  const timeline: TimelineItem[] = detail
+    ? [
+        ...detail.messages.map((m) => ({ kind: 'message' as const, at: +new Date(m.createdAt), m })),
+        ...detail.notes.map((n) => ({ kind: 'note' as const, at: +new Date(n.createdAt), n })),
+      ].sort((a, b) => a.at - b.at)
+    : [];
 
   // realtime
   useEffect(() => {
@@ -203,8 +223,9 @@ export default function InboxPage() {
     });
     socket.on(SOCKET_EVENTS.messageStatus, refreshOpen);
     socket.on(SOCKET_EVENTS.messageUpdated, refreshOpen);
-    socket.on(SOCKET_EVENTS.conversationUpdated, (d: { conversation?: { id: string } }) => {
+    socket.on(SOCKET_EVENTS.conversationUpdated, (d: { conversation?: { id: string }; contactId?: string }) => {
       refreshOpen(d ?? {});
+      if (d?.contactId) setPanelKey((k) => k + 1);
       void loadList();
     });
     socket.on(SOCKET_EVENTS.conversationAssigned, () => void loadList());
@@ -222,6 +243,7 @@ export default function InboxPage() {
     try {
       await api(`/api/conversations/${detail.conversation.id}/${action}`, { method: 'POST' });
       await Promise.all([loadDetail(detail.conversation.id), loadList()]);
+      setPanelKey((k) => k + 1);
     } catch (e) {
       setActionError(e instanceof ApiError ? e.message : 'No se pudo completar la acción');
     }
@@ -326,6 +348,13 @@ export default function InboxPage() {
                       Cerrar
                     </button>
                   )}
+                  <button
+                    onClick={() => setShowPanel((v) => !v)}
+                    className={`rounded-md border px-2.5 py-1 text-xs ${showPanel ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 hover:bg-slate-50'}`}
+                    title="Mostrar u ocultar los datos del contacto"
+                  >
+                    👤 Contacto
+                  </button>
                 </div>
               </div>
 
@@ -337,22 +366,33 @@ export default function InboxPage() {
               {actionError && <div className="bg-red-50 px-4 py-1.5 text-xs text-red-700">{actionError}</div>}
 
               <div className="flex-1 space-y-2 overflow-y-auto px-4 py-4">
-                {detail?.messages.map((m) => (
-                  <div key={m.id} className={`flex ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}>
-                    <div
-                      className={`max-w-[80%] rounded-lg px-3 py-1.5 shadow-sm md:max-w-md ${
-                        m.direction === 'outbound' ? (m.senderType === 'bot' ? 'bg-[#e7f6ff]' : 'bg-[#d9fdd3]') : 'bg-white'
-                      }`}
-                    >
-                      <MessageContent m={m} />
-                      <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-slate-500">
-                        {m.senderType === 'bot' && <span title="Enviado por el bot">🤖</span>}
-                        <span>{timeFmt.format(new Date(m.createdAt))}</span>
-                        {m.direction === 'outbound' && <Checks status={m.status} />}
+                {timeline.map((item) =>
+                  item.kind === 'note' ? (
+                    <div key={`n-${item.n.id}`} className="flex justify-center">
+                      <div className="max-w-[85%] rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm shadow-sm md:max-w-lg">
+                        <p className="text-[10px] font-medium uppercase text-amber-700">🔒 Nota interna · {item.n.userName ?? 'Equipo'}</p>
+                        <p className="whitespace-pre-wrap break-words text-amber-950">{formatWhatsApp(item.n.body)}</p>
+                        <p className="text-right text-[10px] text-amber-700">{timeFmt.format(new Date(item.n.createdAt))}</p>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  ) : (
+                    <div key={item.m.id} className={`flex ${item.m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        className={`max-w-[80%] rounded-lg px-3 py-1.5 shadow-sm md:max-w-md ${
+                          item.m.direction === 'outbound' ? (item.m.senderType === 'bot' ? 'bg-[#e7f6ff]' : 'bg-[#d9fdd3]') : 'bg-white'
+                        }`}
+                      >
+                        <MessageContent m={item.m} />
+                        <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-slate-500">
+                          {item.m.senderType === 'bot' && <span title="Enviado por el bot">🤖</span>}
+                          {item.m.senderType === 'agent' && item.m.senderName && <span>{item.m.senderName} ·</span>}
+                          <span>{timeFmt.format(new Date(item.m.createdAt))}</span>
+                          {item.m.direction === 'outbound' && <Checks status={item.m.status} />}
+                        </div>
+                      </div>
+                    </div>
+                  ),
+                )}
                 <div ref={bottomRef} />
               </div>
 
@@ -366,12 +406,25 @@ export default function InboxPage() {
                   conversationId={detail.conversation.id}
                   windowOpen={countdown.open}
                   disabledReason={detail.conversation.status === 'closed' ? 'La conversación está cerrada.' : null}
+                  contactName={detail.contact.name ?? detail.contact.profileName}
+                  optInMarketing={detail.contact.optInMarketing}
                   onSent={() => void Promise.all([loadDetail(detail.conversation.id), loadList()])}
                 />
               )}
             </>
           )}
         </section>
+
+        {/* contact panel */}
+        {detail && showPanel && (
+          <aside className="hidden w-80 shrink-0 overflow-y-auto border-l border-slate-200 bg-white lg:block">
+            <ContactPanel
+              contactId={detail.contact.id}
+              refreshKey={panelKey}
+              onChanged={() => void Promise.all([loadList(), loadDetail(detail.conversation.id)])}
+            />
+          </aside>
+        )}
       </div>
     </div>
   );

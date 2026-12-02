@@ -30,9 +30,17 @@ export default function OrdersPage() {
     if (session) void load();
   }, [session, load]);
 
+  const [error, setError] = useState<string | null>(null);
+
   async function setStatus(id: string, status: OrderStatus) {
+    setError(null);
     setRows((rs) => rs.map((r) => (r.order.id === id ? { ...r, order: { ...r.order, status } } : r)));
-    await api(`/api/orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }).catch(() => load());
+    try {
+      await api(`/api/orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+    } catch {
+      setError('No se pudo cambiar el estado del pedido. Intenta de nuevo.');
+      void load();
+    }
   }
 
   if (!session) return <main className="flex min-h-screen items-center justify-center text-sm text-slate-500">Cargando…</main>;
@@ -45,6 +53,7 @@ export default function OrdersPage() {
           <h1 className="text-xl font-semibold">Pedidos</h1>
           <p className="text-sm text-slate-500">Pedidos contra entrega registrados por el bot o por los asesores.</p>
         </div>
+        {error && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full min-w-[800px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">

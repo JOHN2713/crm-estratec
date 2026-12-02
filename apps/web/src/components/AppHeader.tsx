@@ -9,8 +9,12 @@ import { friendlyMetaError } from '@/lib/meta-errors';
 
 const LINKS = [
   { href: '/inbox', label: 'Bandeja' },
-  { href: '/products', label: 'Productos' },
+  { href: '/contacts', label: 'Contactos' },
+  { href: '/pipeline', label: 'Embudo' },
   { href: '/orders', label: 'Pedidos' },
+  { href: '/products', label: 'Productos' },
+  { href: '/templates', label: 'Plantillas' },
+  { href: '/settings', label: 'Ajustes', adminOnly: true },
 ];
 
 /** Redirects to /login when there is no session. Returns the session (or null while loading). */
@@ -68,8 +72,8 @@ export function AppHeader({ connected, healthKey = 0 }: { connected?: boolean; h
   return (
     <>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200 bg-white px-4 py-2">
-        <nav className="flex items-center gap-1">
-          {LINKS.map((l) => (
+        <nav className="flex flex-wrap items-center gap-1">
+          {LINKS.filter((l) => !l.adminOnly || isAdmin).map((l) => (
             <Link
               key={l.href}
               href={l.href}

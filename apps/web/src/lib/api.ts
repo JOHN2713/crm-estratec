@@ -131,14 +131,20 @@ export interface ChatMessage {
   status: 'pending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received';
   errorCode: number | null;
   errorTitle: string | null;
+  senderName?: string | null;
   createdAt: string;
 }
 
 export interface ConversationDetail {
   conversation: ConversationRow['conversation'];
-  contact: ConversationRow['contact'] & { phone: string | null; referral: Record<string, unknown> | null };
+  contact: ConversationRow['contact'] & {
+    phone: string | null;
+    referral: Record<string, unknown> | null;
+    optInMarketing: boolean;
+  };
   assigneeName: string | null;
   messages: ChatMessage[];
+  notes: Note[];
 }
 
 export interface Template {
@@ -148,8 +154,96 @@ export interface Template {
   category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION';
   status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'PAUSED' | 'DISABLED';
   components: unknown[];
+  rejectedReason: string | null;
   variables: { header: string[]; body: string[]; named: boolean };
   preview: string;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface Stage {
+  id: string;
+  name: string;
+  order: number;
+  color: string;
+  isWon: boolean;
+  isLost: boolean;
+}
+
+export interface ContactRow {
+  id: string;
+  waId: string;
+  name: string | null;
+  profileName: string | null;
+  email: string | null;
+  city: string | null;
+  source: string;
+  optInMarketing: boolean;
+  blocked: boolean;
+  lastInboundAt: string | null;
+  createdAt: string;
+  stage: { id: string; name: string; color: string } | null;
+  tags: Tag[];
+  orders: number;
+}
+
+export interface ContactDetail {
+  id: string;
+  waId: string;
+  phone: string | null;
+  name: string | null;
+  profileName: string | null;
+  email: string | null;
+  city: string | null;
+  notes: string | null;
+  source: string;
+  referral: Record<string, unknown> | null;
+  optInMarketing: boolean;
+  blocked: boolean;
+  pipelineStageId: string | null;
+  ownerName: string | null;
+  lastInboundAt: string | null;
+  createdAt: string;
+  tags: Tag[];
+  orders: OrderRow['order'][];
+  conversations: { id: string; status: ConversationStatus; createdAt: string; lastMessageAt: string | null }[];
+  history: { id: string; action: string; actorType: string; actorName: string | null; data: Record<string, unknown> | null; createdAt: string }[];
+}
+
+export interface Note {
+  id: string;
+  body: string;
+  createdAt: string;
+  userName: string | null;
+}
+
+export interface QuickReply {
+  id: string;
+  shortcut: string;
+  body: string;
+}
+
+export interface AdminUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'admin' | 'agent';
+  isActive: boolean;
+  isOnline: boolean;
+  maxOpenChats: number;
+  openChats: number;
+}
+
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface BusinessSettings {
+  business_name: string;
+  out_of_hours_message: string;
+  business_hours: { timezone: string; days: Record<Weekday, [string, string][]> };
 }
 
 export interface WhatsAppHealth {

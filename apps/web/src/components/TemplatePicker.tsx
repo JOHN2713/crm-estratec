@@ -10,11 +10,18 @@ function fill(text: string, vals: Record<string, string>) {
 /** Choose an approved template, fill its variables, preview it and send it. */
 export function TemplatePicker({
   conversationId,
+  contactId,
+  optInMarketing,
   onSent,
   onCancel,
 }: {
-  conversationId: string;
-  onSent: () => void;
+  /** send inside this conversation… */
+  conversationId?: string;
+  /** …or to a contact (opens a conversation if needed) */
+  contactId?: string;
+  /** shows a warning before sending MARKETING templates to contacts without opt-in */
+  optInMarketing?: boolean;
+  onSent: (r: { conversationId?: string }) => void;
   onCancel?: () => void;
 }) {
   const [templates, setTemplates] = useState<Template[] | null>(null);
@@ -74,8 +81,16 @@ export function TemplatePicker({
     setBusy(true);
     setError(null);
     try {
-      await sendMessage(conversationId, { type: 'template', templateId: selected.id, values: { header, body } });
-      onSent();
+      if (conversationId) {
+        await sendMessage(conversationId, { type: 'template', templateId: selected.id, values: { header, body } });
+        onSent({ conversationId });
+      } else if (contactId) {
+        const r = await api<{ conversationId: string }>(`/api/contacts/${contactId}/template`, {
+          method: 'POST',
+          body: JSON.stringify({ templateId: selected.id, values: { header, body } }),
+        });
+        onSent({ conversationId: r.conversationId });
+      }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'No se pudo enviar la plantilla');
     } finally {
@@ -154,6 +169,13 @@ export function TemplatePicker({
             <div className="whitespace-pre-wrap rounded-lg bg-[#d9fdd3] px-3 py-2 text-sm shadow-sm">{preview}</div>
           </div>
         </div>
+      )}
+
+      {selected?.category === 'MARKETING' && optInMarketing === false && (
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Este contacto no aceptó recibir publicidad (opt-in). Meta puede bajar la calidad de tu número si los clientes
+          reportan mensajes de marketing no solicitados.
+        </p>
       )}
 
       {error && <p className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
