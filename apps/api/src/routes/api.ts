@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { contacts, conversations, messages, users } from '@crm/db';
+import { contacts, conversations, messages, notes, users } from '@crm/db';
 import { getSessionUser, type SessionUser } from '../auth';
 import type { AppDeps } from '../app';
 
@@ -108,14 +108,23 @@ export async function apiRoutes(app: FastifyInstance, deps: AppDeps) {
         errorCode: messages.errorCode,
         errorTitle: messages.errorTitle,
         replyToWamid: messages.replyToWamid,
+        senderName: users.name,
         createdAt: messages.createdAt,
       })
       .from(messages)
+      .leftJoin(users, eq(users.id, messages.senderUserId))
       .where(eq(messages.conversationId, id))
       .orderBy(asc(messages.createdAt))
       .limit(500);
 
-    return { ...conv, messages: rows };
+    const convNotes = await db
+      .select({ id: notes.id, body: notes.body, createdAt: notes.createdAt, userName: users.name })
+      .from(notes)
+      .leftJoin(users, eq(users.id, notes.userId))
+      .where(eq(notes.conversationId, id))
+      .orderBy(asc(notes.createdAt));
+
+    return { ...conv, messages: rows, notes: convNotes };
   });
 
   // Media is always served through the API with auth, never by direct path.

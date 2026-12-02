@@ -99,6 +99,18 @@ describe('POST /webhooks/whatsapp', () => {
   });
 });
 
+describe('CORS', () => {
+  it.each(['PUT', 'PATCH', 'DELETE'])('lets the web app send %s requests', async (method) => {
+    const res = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/orders/x',
+      headers: { origin: env.WEB_URL, 'access-control-request-method': method },
+    });
+    expect(res.headers['access-control-allow-methods']).toContain(method);
+    expect(res.headers['access-control-allow-origin']).toBe(env.WEB_URL);
+  });
+});
+
 describe('REST API auth', () => {
   it('requires a session', async () => {
     const res = await app.inject({ url: '/api/conversations' });

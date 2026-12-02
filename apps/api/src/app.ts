@@ -8,6 +8,8 @@ import type { Env } from '@crm/shared/env';
 import type { WhatsAppClient } from '@crm/whatsapp';
 import { toFetchHeaders, type Auth } from './auth';
 import { apiRoutes } from './routes/api';
+import { adminRoutes } from './routes/admin';
+import { contactRoutes } from './routes/contacts';
 import { crmRoutes } from './routes/crm';
 import { messagingRoutes } from './routes/messaging';
 import { webhookRoutes } from './routes/webhook';
@@ -35,7 +37,12 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
   const app = Fastify({ trustProxy: true, ...opts });
   const { env, auth, db } = deps;
 
-  await app.register(cors, { origin: env.WEB_URL, credentials: true });
+  // @fastify/cors only allows GET/HEAD/POST by default: the web app also edits with PUT/PATCH/DELETE
+  await app.register(cors, {
+    origin: env.WEB_URL,
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
 
   app.get('/health', async (_req, reply) => {
     const checks = { db: false, redis: false };
@@ -77,6 +84,8 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
   await app.register(async (scope) => apiRoutes(scope, deps));
   await app.register(async (scope) => messagingRoutes(scope, deps));
   await app.register(async (scope) => crmRoutes(scope, deps));
+  await app.register(async (scope) => contactRoutes(scope, deps));
+  await app.register(async (scope) => adminRoutes(scope, deps));
 
   return app;
 }
