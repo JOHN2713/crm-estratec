@@ -1,18 +1,29 @@
-import { eq, inArray } from 'drizzle-orm';
-import { contacts, conversations, settings, type Db } from '@crm/db';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { activityLog, contacts, conversations, messages, settings, type Db } from '@crm/db';
 import { SOCKET_EVENTS, type Publisher } from '@crm/shared';
 import { handoffConversation } from '../assignment';
+import { attributeCampaign } from '../campaigns';
 import { activeProducts, advanceStage, createOrder } from '../commerce';
 import { isWithinBusinessHours, type BusinessHours } from '../hours';
 import { createOutboundMessage } from '../outbound';
-import type { BotEngine, BotResult, BotState, OutgoingMessage } from './types';
+import { loadAiBotSettings, shouldUseAi } from './ai-settings';
+import type { BotContext, BotEngine, BotResult, BotState, ChatTurn, OutgoingMessage } from './types';
 
 export interface BotRunnerDeps {
   db: Db;
-  engine: BotEngine;
+  engines: {
+    /** always available */
+    rules: BotEngine;
+    /** null when no LLM is configured */
+    ai: BotEngine | null;
+  };
   publisher: Publisher;
   /** puts a pending outbound message in the `outgoing` queue */
   enqueueOutgoing: (messageId: string) => Promise<unknown>;
+  /** called for every order the bot registers (e.g. ask agents to approve it) */
+  onOrderCreated?: (orderId: string) => Promise<unknown>;
+  /** reports AI failures that were absorbed by the rule-based fallback */
+  onAiError?: (err: unknown) => void;
   now?: () => Date;
 }
 
@@ -41,12 +52,46 @@ async function loadSettings(db: Db) {
   };
 }
 
+const MEDIA_LABEL: Record<string, string> = {
+  image: 'una foto',
+  video: 'un video',
+  audio: 'un audio',
+  document: 'un documento',
+  sticker: 'un sticker',
+};
+
+/** How a stored message reads in the AI's transcript. */
+function messageAsText(m: { type: string; body: string | null; payload: unknown; direction: string }): string {
+  if (MEDIA_LABEL[m.type]) {
+    const who = m.direction === 'inbound' ? 'El cliente envió' : 'Enviamos';
+    return `[${who} ${MEDIA_LABEL[m.type]}]${m.body ? ` ${m.body}` : ''}`;
+  }
+  if (m.type === 'location') {
+    const p = (m.payload ?? {}) as { latitude?: number; longitude?: number; name?: string; address?: string };
+    return `[Ubicación compartida: ${[p.name, p.address].filter(Boolean).join(', ') || `${p.latitude}, ${p.longitude}`}]`;
+  }
+  return m.body ?? '';
+}
+
+async function loadHistory(db: Db, conversationId: string): Promise<ChatTurn[]> {
+  const rows = await db
+    .select({ direction: messages.direction, type: messages.type, body: messages.body, payload: messages.payload })
+    .from(messages)
+    .where(and(eq(messages.conversationId, conversationId), ne(messages.status, 'failed'), ne(messages.type, 'reaction')))
+    .orderBy(desc(messages.createdAt))
+    .limit(40);
+  return rows
+    .reverse()
+    .map((m) => ({ role: m.direction === 'inbound' ? ('customer' as const) : ('business' as const), text: messageAsText(m) }))
+    .filter((t) => t.text.trim());
+}
+
 /**
  * Runs the bot for one inbound message and applies its decision:
  * effects (orders, funnel) → replies through the outgoing queue → state / handoff.
  */
-export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promise<BotResult> {
-  const { db, engine, publisher } = deps;
+export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promise<BotResult & { engine: 'ai' | 'rules' }> {
+  const { db, publisher } = deps;
   const now = deps.now?.() ?? new Date();
 
   const [row] = await db
@@ -54,13 +99,14 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
     .from(conversations)
     .innerJoin(contacts, eq(contacts.id, conversations.contactId))
     .where(eq(conversations.id, inbound.conversationId));
-  if (!row || !row.conversation.botActive) return { action: 'noop' };
+  if (!row || !row.conversation.botActive) return { action: 'noop', engine: 'rules' };
   const { conversation, contact } = row;
 
-  const [products, cfg] = await Promise.all([activeProducts(db), loadSettings(db)]);
+  const [products, cfg, aiCfg] = await Promise.all([activeProducts(db), loadSettings(db), loadAiBotSettings(db)]);
   const payload = (inbound.payload ?? {}) as { replyId?: string | null };
+  const useAi = !!deps.engines.ai && shouldUseAi(aiCfg, contact.waId);
 
-  const result = await engine.handle({
+  const ctx: BotContext = {
     conversationId: conversation.id,
     contactId: contact.id,
     contactName: contact.name ?? contact.profileName,
@@ -69,29 +115,57 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
     products,
     businessName: cfg.businessName,
     now,
-  });
+  };
+
+  let engine: 'ai' | 'rules' = 'rules';
+  let result: BotResult;
+  if (useAi) {
+    try {
+      const [history, campaign] = await Promise.all([
+        loadHistory(db, conversation.id),
+        attributeCampaign(db, contact.id, { text: null, referral: null }),
+      ]);
+      result = await deps.engines.ai!.handle({ ...ctx, state: null, history, campaign, businessInfo: aiCfg.businessInfo });
+      engine = 'ai';
+    } catch (err) {
+      // quota exhausted, provider down…: the customer still gets an answer
+      deps.onAiError?.(err);
+      await db.insert(activityLog).values({
+        entityType: 'conversation',
+        entityId: conversation.id,
+        action: 'bot.ai_fallback',
+        actorType: 'system',
+        data: { error: err instanceof Error ? err.message.slice(0, 300) : String(err) },
+      });
+      result = await deps.engines.rules.handle({ ...ctx, state: null });
+    }
+  } else {
+    result = await deps.engines.rules.handle(ctx);
+  }
 
   // 1) side effects first: never tell the customer "order registered" if it was not
   for (const effect of result.effects ?? []) {
     if (effect.type === 'create_order') {
-      await createOrder(db, {
+      const order = await createOrder(db, {
         contactId: contact.id,
         conversationId: conversation.id,
         productId: effect.productId,
         quantity: effect.quantity,
         customerName: effect.customerName,
+        province: effect.province ?? null,
         city: effect.city,
         address: effect.address,
+        notes: effect.notes ?? null,
         createdBy: { type: 'bot' },
       });
+      await deps.onOrderCreated?.(order.id);
     } else if (effect.type === 'advance_stage') {
       await advanceStage(db, contact.id, effect.stage);
     }
   }
 
-  // 2) replies
+  // 2) replies — fresh timestamp per message so the inbox shows them in order
   const send = async (content: OutgoingMessage) => {
-    // fresh timestamp per message so the inbox shows replies in the order they were sent
     const { message } = await createOutboundMessage(db, {
       conversationId: conversation.id,
       content,
@@ -120,5 +194,5 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
 
   const [updated] = await db.select().from(conversations).where(eq(conversations.id, conversation.id));
   await publisher.emit(SOCKET_EVENTS.conversationUpdated, { conversation: updated }, { userId: updated?.assignedTo });
-  return result;
+  return { ...result, engine };
 }

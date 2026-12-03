@@ -13,6 +13,10 @@ export const users = pgTable('users', {
   isActive: boolean().notNull().default(true),
   isOnline: boolean().notNull().default(false),
   maxOpenChats: integer().notNull().default(20),
+  /** agent's personal WhatsApp (E.164 without '+'), used to approve orders from the phone */
+  whatsappPhone: text(),
+  /** receives "new order to approve" WhatsApp notifications */
+  notifyOrders: boolean().notNull().default(true),
   ...timestamps,
 });
 

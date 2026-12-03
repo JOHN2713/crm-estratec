@@ -51,6 +51,8 @@ export interface NewOrder {
   customerName: string;
   city: string;
   address: string;
+  province?: string | null;
+  notes?: string | null;
   createdBy: { type: 'bot' } | { type: 'user'; userId: string };
 }
 
@@ -71,8 +73,12 @@ export async function createOrder(db: Db, o: NewOrder) {
         unitPrice: product.price,
         total: Math.round(product.price * o.quantity * 100) / 100,
         customerName: o.customerName,
+        province: o.province ?? null,
         city: o.city,
         address: o.address,
+        notes: o.notes ?? null,
+        // the order is credited to the campaign the customer came from
+        campaignId: sql`(select campaign_id from contacts where id = ${o.contactId})`,
         createdByType: o.createdBy.type,
         createdByUserId: o.createdBy.type === 'user' ? o.createdBy.userId : null,
       })

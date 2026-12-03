@@ -54,6 +54,26 @@ export interface BotContext {
   products: BotProduct[];
   businessName: string;
   now: Date;
+  /** recent conversation, oldest first, ending with the current customer message (AI engines) */
+  history?: ChatTurn[];
+  /** ad campaign the customer came from, if known */
+  campaign?: BotCampaign | null;
+  /** free-text business facts for the AI (shipping times, policies…) */
+  businessInfo?: string | null;
+}
+
+export interface ChatTurn {
+  role: 'customer' | 'business';
+  text: string;
+}
+
+export interface BotCampaign {
+  name: string;
+  source: 'meta' | 'tiktok' | 'other';
+  angle: string | null;
+  productId: string | null;
+  productName: string | null;
+  adHeadline: string | null;
 }
 
 export type BotEffect =
@@ -64,6 +84,8 @@ export type BotEffect =
       customerName: string;
       city: string;
       address: string;
+      province?: string | null;
+      notes?: string | null;
     }
   /** move the contact forward in the funnel (never backwards) */
   | { type: 'advance_stage'; stage: 'Interesado' | 'Pedido creado' };

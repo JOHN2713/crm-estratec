@@ -12,8 +12,10 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { id, timestamps } from './_common';
 import { users } from './auth';
+import { campaigns } from './commerce';
 import {
   actorType,
   contactSource,
@@ -51,6 +53,8 @@ export const contacts = pgTable(
     pipelineStageId: uuid().references(() => pipelineStages.id, { onDelete: 'set null' }),
     source: contactSource().notNull().default('organic'),
     referral: jsonb(),
+    /** ad campaign the contact came from (Meta CTWA ad or TikTok code) */
+    campaignId: uuid().references((): AnyPgColumn => campaigns.id, { onDelete: 'set null' }),
     optInMarketing: boolean().notNull().default(false),
     optInAt: timestamp({ withTimezone: true }),
     lastInboundAt: timestamp({ withTimezone: true }),

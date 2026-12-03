@@ -13,7 +13,7 @@ afterAll(() => sql.end());
 
 const enqueueOutgoing = vi.fn(async (_id: string) => ({}));
 const publisher = { emit: vi.fn(async () => 0) };
-const deps = { db, engine: new RuleBasedBot(), publisher, enqueueOutgoing };
+const deps = { db, engines: { rules: new RuleBasedBot(), ai: null }, publisher, enqueueOutgoing };
 
 let productId: string;
 beforeEach(async () => {

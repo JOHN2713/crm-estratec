@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "@crm/db": "workspace:*",
+    "@crm/dropi": "workspace:*",
     "@crm/shared": "workspace:*",
     "@crm/whatsapp": "workspace:*",
+    "@google/genai": "^3.7.0",
     "drizzle-orm": "^0.45.2"
   },
   "devDependencies": {
