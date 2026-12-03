@@ -12,6 +12,8 @@ import { adminRoutes } from './routes/admin';
 import { contactRoutes } from './routes/contacts';
 import { crmRoutes } from './routes/crm';
 import { messagingRoutes } from './routes/messaging';
+import { integrationRoutes } from './routes/integrations';
+import { salesRoutes } from './routes/sales';
 import { webhookRoutes } from './routes/webhook';
 
 /** Minimal queue surface the API needs (lets tests pass a fake). */
@@ -103,6 +105,8 @@ export async function buildApp(deps: AppDeps, opts: FastifyServerOptions = {}) {
   await app.register(async (scope) => crmRoutes(scope, deps));
   await app.register(async (scope) => contactRoutes(scope, deps));
   await app.register(async (scope) => adminRoutes(scope, deps));
+  await app.register(async (scope) => salesRoutes(scope, deps));
+  await app.register(async (scope) => integrationRoutes(scope, deps));
 
   return app;
 }

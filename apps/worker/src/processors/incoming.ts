@@ -5,9 +5,12 @@ import { ZodError } from 'zod';
 import {
   applyStatusUpdate,
   applyTemplateStatusUpdate,
+  attributeCampaign,
+  handleApprovalReply,
   handoffConversation,
   processInboundMessage,
   runBot,
+  type ApprovalDeps,
   type BotRunnerDeps,
 } from '@crm/core';
 import { webhookEvents, type Db } from '@crm/db';
@@ -25,10 +28,12 @@ export interface IncomingDeps {
   phoneNumberId: string | null;
   /** null disables the bot (e.g. WhatsApp not configured) */
   bot: BotRunnerDeps | null;
+  /** order approval by WhatsApp buttons */
+  approvals: ApprovalDeps | null;
 }
 
 export function createIncomingProcessor(deps: IncomingDeps) {
-  const { db, log, publisher, mediaQueue, whatsapp, phoneNumberId, bot } = deps;
+  const { db, log, publisher, mediaQueue, whatsapp, phoneNumberId, bot, approvals } = deps;
 
   return async (job: Job<{ eventId: string }>) => {
     const { eventId } = job.data;
@@ -84,6 +89,23 @@ export function createIncomingProcessor(deps: IncomingDeps) {
           { conversation, contact: { id: contact.id, waId: contact.waId, name: contact.name, profileName: contact.profileName } },
           { userId: conversation.assignedTo },
         );
+        // An agent pressing "Aprobar / Rechazar" on an order notification: not a sales chat.
+        const replyId = (message.payload as { replyId?: string | null } | null)?.replyId ?? null;
+        if (approvals && replyId) {
+          const outcome = await handleApprovalReply(approvals, { fromWaId: contact.waId, replyId, conversationId: conversation.id });
+          if (outcome) {
+            log.info({ ok: outcome.ok, message: outcome.message }, 'order review from WhatsApp');
+            continue;
+          }
+        }
+
+        // Which ad brought them (Meta referral or a TikTok code in the text)
+        if (msg.referral || message.body) {
+          await attributeCampaign(db, contact.id, { text: message.body, referral: msg.referral }).catch((err: unknown) =>
+            log.warn({ err }, 'campaign attribution failed'),
+          );
+        }
+
         if (conversation.botActive && bot) {
           try {
             const r = await runBot(bot, {
@@ -93,7 +115,7 @@ export function createIncomingProcessor(deps: IncomingDeps) {
               body: message.body,
               payload: message.payload,
             });
-            log.info({ conversationId: conversation.id, action: r.action }, 'bot handled message');
+            log.info({ conversationId: conversation.id, action: r.action, engine: r.engine }, 'bot handled message');
           } catch (err) {
             // A bot failure must not lose the customer: hand the chat to a human.
             log.error({ err, conversationId: conversation.id }, 'bot failed, handing off');

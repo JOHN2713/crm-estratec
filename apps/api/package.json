@@ -12,6 +12,7 @@
   "dependencies": {
     "@crm/core": "workspace:*",
     "@crm/db": "workspace:*",
+    "@crm/dropi": "workspace:*",
     "@crm/shared": "workspace:*",
     "@crm/whatsapp": "workspace:*",
     "@fastify/cors": "^11.1.0",

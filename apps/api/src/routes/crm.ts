@@ -17,6 +17,8 @@ const ProductBody = z.object({
     .nullish(),
   imageMime: z.enum(['image/jpeg', 'image/png']).nullish(),
   sku: z.string().trim().max(60).nullish(),
+  dropiProductId: z.coerce.number().int().positive().nullish(),
+  dropiVariationId: z.coerce.number().int().positive().nullish(),
   isActive: z.boolean().default(true),
   sortOrder: z.coerce.number().int().min(0).max(10_000).default(0),
 });

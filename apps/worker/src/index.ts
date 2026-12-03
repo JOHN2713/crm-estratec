@@ -2,7 +2,20 @@ import { Queue, Worker } from 'bullmq';
 import { lt } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
-import { LocalStorageDriver, RuleBasedBot, setWhatsAppHealth, syncTemplates } from '@crm/core';
+import {
+  AiSalesBot,
+  buyerInsight,
+  createDropiHook,
+  createDropiMcp,
+  syncDropiStatuses,
+  GeminiClient,
+  LocalStorageDriver,
+  notifyApprovers,
+  RuleBasedBot,
+  setWhatsAppHealth,
+  syncTemplates,
+  type ApprovalDeps,
+} from '@crm/core';
 import { createDb, webhookEvents } from '@crm/db';
 import { createPublisher, OUTGOING_JOB_OPTIONS, QUEUES, WEBHOOK_EVENTS_RETENTION_DAYS } from '@crm/shared';
 import { loadEnv, requireWhatsAppEnv, resolveFromRoot } from '@crm/shared/env';
@@ -46,6 +59,26 @@ const outgoingQueue = new Queue(QUEUES.outgoing, { connection });
 const maintenanceQueue = new Queue(QUEUES.maintenance, { connection });
 const templatesQueue = new Queue(QUEUES.templates, { connection });
 
+const enqueueOutgoing = (messageId: string) =>
+  outgoingQueue.add('send', { messageId }, { ...OUTGOING_JOB_OPTIONS, jobId: messageId });
+
+// Dropi (official MCP). Connected from Ajustes → Dropi; the session is shared with the API through the DB.
+const dropi = createDropiMcp(db, { secret: env.BETTER_AUTH_SECRET, apiBaseUrl: env.BETTER_AUTH_URL });
+
+const approvals: ApprovalDeps = {
+  db,
+  publisher,
+  enqueueOutgoing,
+  onApproved: createDropiHook(db, { dropi, countryCode: env.DEFAULT_COUNTRY_CODE }),
+  buyerInsight: async (waId) => ((await dropi.isConnected()) ? buyerInsight(dropi, waId, env.DEFAULT_COUNTRY_CODE) : null),
+};
+
+// The AI agent only answers who the "ai_bot" setting allows (test numbers / everyone).
+const aiEngine = env.GEMINI_API_KEY
+  ? new AiSalesBot(new GeminiClient(env.GEMINI_API_KEY, env.GEMINI_MODEL, { fallbackModel: env.GEMINI_FALLBACK_MODEL }))
+  : null;
+log.info({ ai: aiEngine ? env.GEMINI_MODEL : 'disabled (no GEMINI_API_KEY)' }, 'bot engines');
+
 const workers = [
   new Worker(
     QUEUES.incoming,
@@ -59,12 +92,17 @@ const workers = [
       bot: whatsapp
         ? {
             db,
-            engine: new RuleBasedBot(),
+            engines: { rules: new RuleBasedBot(), ai: aiEngine },
             publisher,
-            enqueueOutgoing: (messageId) =>
-              outgoingQueue.add('send', { messageId }, { ...OUTGOING_JOB_OPTIONS, jobId: messageId }),
+            enqueueOutgoing,
+            onOrderCreated: async (orderId) => {
+              const r = await notifyApprovers(approvals, orderId);
+              log.info({ orderId, ...r }, 'order approval requested');
+            },
+            onAiError: (err) => log.warn({ err: err instanceof Error ? err.message : err }, 'AI bot failed, rule-based fallback used'),
           }
         : null,
+      approvals: whatsapp ? approvals : null,
     }),
     // concurrency 1 keeps per-contact ordering simple at this scale
     { connection, concurrency: 1 },
@@ -108,10 +146,17 @@ const workers = [
           .returning({ id: webhookEvents.id });
         log.info({ deleted: deleted.length }, 'purged old webhook events');
       }
+      if (job.name === 'dropi-sync' && (await dropi.isConnected())) {
+        const r = await syncDropiStatuses(db, dropi);
+        if (r.changed) log.info(r, 'dropi order statuses synced');
+      }
     },
     { connection },
   ),
 ];
+
+// shipping progress from Dropi moves orders and the funnel (Enviado / Entregado / Rechazado)
+await maintenanceQueue.upsertJobScheduler('dropi-sync-30m', { every: 30 * 60_000 }, { name: 'dropi-sync' });
 
 await maintenanceQueue.upsertJobScheduler(
   'purge-webhook-events-daily',

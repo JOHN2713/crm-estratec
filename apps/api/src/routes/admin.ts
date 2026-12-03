@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { hashPassword } from 'better-auth/crypto';
 import { z } from 'zod';
+import { normalizePhone } from '@crm/core';
 import { accounts, activityLog, conversations, sessions, settings, users } from '@crm/db';
 import { getSessionUser } from '../auth';
 import type { AppDeps } from '../app';
@@ -57,6 +58,8 @@ export async function adminRoutes(app: FastifyInstance, deps: AppDeps) {
         isActive: users.isActive,
         isOnline: users.isOnline,
         maxOpenChats: users.maxOpenChats,
+        whatsappPhone: users.whatsappPhone,
+        notifyOrders: users.notifyOrders,
         openChats: sql<number>`(select count(*)::int from conversations c where c.assigned_to = ${users.id} and c.status in ('open','pending'))`,
         createdAt: users.createdAt,
       })
@@ -98,14 +101,31 @@ export async function adminRoutes(app: FastifyInstance, deps: AppDeps) {
         role: z.enum(['admin', 'agent']).optional(),
         isActive: z.boolean().optional(),
         maxOpenChats: z.coerce.number().int().min(1).max(200).optional(),
+        whatsappPhone: z.string().max(30).nullish(),
+        notifyOrders: z.boolean().optional(),
       })
       .parse(req.body);
     if (id === req.user!.id && (body.isActive === false || body.role === 'agent')) {
       return reply.code(409).send({ error: 'self', message: 'No puedes quitarte tu propio acceso de administrador' });
     }
+    let whatsappPhone: string | null | undefined;
+    if (body.whatsappPhone !== undefined) {
+      whatsappPhone = body.whatsappPhone?.trim() ? normalizePhone(body.whatsappPhone, deps.env.DEFAULT_COUNTRY_CODE) : null;
+      if (body.whatsappPhone?.trim() && !whatsappPhone) {
+        return reply.code(400).send({ error: 'invalid_phone', message: 'Número de WhatsApp inválido' });
+      }
+      if (whatsappPhone) {
+        const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.whatsappPhone, whatsappPhone));
+        if (taken && taken.id !== id) return reply.code(409).send({ error: 'duplicate', message: 'Ese WhatsApp ya está asignado a otro usuario' });
+      }
+    }
     const [u] = await db
       .update(users)
-      .set({ ...body, ...(body.isActive === false && { isOnline: false }) })
+      .set({
+        ...body,
+        ...(whatsappPhone !== undefined && { whatsappPhone }),
+        ...(body.isActive === false && { isOnline: false }),
+      })
       .where(eq(users.id, id))
       .returning({ id: users.id });
     if (!u) return reply.code(404).send({ error: 'not found' });
