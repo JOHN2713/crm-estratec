@@ -5,17 +5,21 @@
 
 export type OutgoingMediaType = 'image' | 'audio' | 'video' | 'document' | 'sticker';
 
-export interface TemplateParameter {
-  type: 'text';
-  text: string;
-  /** only for templates created with named parameters ({{name}}) */
-  parameter_name?: string;
-}
+export type TemplateParameter =
+  | {
+      type: 'text';
+      text: string;
+      /** only for templates created with named parameters ({{name}}) */
+      parameter_name?: string;
+    }
+  /** quick-reply button: the payload comes back in the webhook when the button is pressed */
+  | { type: 'payload'; payload: string };
 
 export interface TemplateComponentParams {
   type: 'header' | 'body' | 'button';
   sub_type?: 'quick_reply' | 'url';
-  index?: number;
+  /** button position, as a string ("0", "1"…) like Meta's examples */
+  index?: string;
   parameters: TemplateParameter[];
 }
 

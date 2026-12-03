@@ -42,6 +42,16 @@ const envSchema = z.object({
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_PATH: z.string().default('./storage'),
 
+  // AI sales agent (Gemini). Without a key the rule-based bot answers everyone.
+  GEMINI_API_KEY: optionalString,
+  GEMINI_MODEL: z.preprocess(emptyToUndefined, z.string().default('gemini-3.5-flash-lite')),
+  /** used when the main model is saturated (503/429) */
+  GEMINI_FALLBACK_MODEL: z.preprocess(emptyToUndefined, z.string().default('gemini-3.8-flash')),
+
+  // Dropi (Ecuador). Without a key orders are approved but not sent to Dropi.
+  DROPI_INTEGRATION_KEY: optionalString,
+  DROPI_API_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://api.dropi.ec/integrations/')),
+
   BUSINESS_TIMEZONE: z.string().default('America/Guayaquil'),
   DEFAULT_COUNTRY_CODE: z.string().regex(/^\d{1,4}$/).default('593'),
 });
