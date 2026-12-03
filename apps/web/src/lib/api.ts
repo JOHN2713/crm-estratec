@@ -92,9 +92,21 @@ export interface Product {
   imageKey: string | null;
   imageMime: string | null;
   sku: string | null;
+  dropiProductId: number | null;
+  dropiVariationId: number | null;
   isActive: boolean;
   sortOrder: number;
   updatedAt: string;
+}
+
+export interface DropiProduct {
+  id: number;
+  name: string;
+  salePrice: number;
+  suggestedPrice: number;
+  stock: number | null;
+  imageUrl: string | null;
+  variations: Record<string, unknown>[];
 }
 
 export type OrderStatus = 'pending_confirmation' | 'confirmed' | 'shipped' | 'delivered' | 'rejected' | 'cancelled';
@@ -108,9 +120,15 @@ export interface OrderRow {
     unitPrice: number;
     total: number;
     customerName: string;
+    province: string | null;
     city: string;
     address: string;
+    notes: string | null;
     status: OrderStatus;
+    dropiStatus: string | null;
+    dropiOrderId: string | null;
+    dropiError: string | null;
+    reviewedAt: string | null;
     createdByType: string;
     conversationId: string | null;
     createdAt: string;
@@ -236,6 +254,29 @@ export interface AdminUser {
   isOnline: boolean;
   maxOpenChats: number;
   openChats: number;
+  whatsappPhone: string | null;
+  notifyOrders: boolean;
+}
+
+export interface AiBotConfig {
+  settings: { mode: 'off' | 'test' | 'on'; testNumbers: string[]; businessInfo: string };
+  configured: boolean;
+  model: string;
+  dropiConfigured: boolean;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  source: 'meta' | 'tiktok' | 'other';
+  matchType: 'ad_id' | 'code' | 'keyword';
+  matchValue: string;
+  productId: string | null;
+  productName: string | null;
+  angle: string | null;
+  isActive: boolean;
+  contacts: number;
+  orders: number;
 }
 
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';

@@ -1,13 +1,24 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, type AdminUser, type BusinessSettings, type QuickReply, type Weekday, type WhatsAppHealth } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  type AdminUser,
+  type AiBotConfig,
+  type BusinessSettings,
+  type QuickReply,
+  type Weekday,
+  type WhatsAppHealth,
+} from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
 import { friendlyMetaError } from '@/lib/meta-errors';
 import { AppHeader, useRequireSession } from '@/components/AppHeader';
 
 const TABS = [
   { id: 'agents', label: 'Asesores' },
+  { id: 'ai', label: 'Bot IA' },
+  { id: 'dropi', label: 'Dropi' },
   { id: 'hours', label: 'Horario y mensajes' },
   { id: 'quick', label: 'Respuestas rápidas' },
   { id: 'meta', label: 'Conexión con Meta' },
@@ -113,6 +124,7 @@ function Agents() {
               <th className="px-3 py-2">Rol</th>
               <th className="px-3 py-2">Estado</th>
               <th className="px-3 py-2">Chats abiertos / máx.</th>
+              <th className="px-3 py-2">WhatsApp para aprobar pedidos</th>
               <th className="px-3 py-2" />
             </tr>
           </thead>
@@ -147,6 +159,22 @@ function Agents() {
                       className="w-16 rounded border border-slate-200 px-1 py-0.5 text-xs"
                     />
                   </td>
+                  <td className="px-3 py-2">
+                    <input
+                      defaultValue={u.whatsappPhone ? `+${u.whatsappPhone}` : ''}
+                      key={`wa-${u.id}-${u.whatsappPhone}`}
+                      placeholder="0999 999 999"
+                      onBlur={(e) => {
+                        const v = e.target.value.trim();
+                        if (v !== (u.whatsappPhone ? `+${u.whatsappPhone}` : '')) void update(u.id, { whatsappPhone: v || null });
+                      }}
+                      className="w-36 rounded border border-slate-200 px-1.5 py-0.5 text-xs"
+                    />
+                    <label className="mt-1 flex items-center gap-1 text-[11px] text-slate-600">
+                      <input type="checkbox" checked={u.notifyOrders} onChange={(e) => void update(u.id, { notifyOrders: e.target.checked })} />
+                      Recibe pedidos por aprobar
+                    </label>
+                  </td>
                   <td className="space-x-1 whitespace-nowrap px-3 py-2 text-right">
                     <button onClick={() => void resetPassword(u)} className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:bg-slate-50">
                       Nueva contraseña
@@ -167,6 +195,254 @@ function Agents() {
         </table>
       </div>
       <p className="text-xs text-slate-500">Al desactivar a alguien se cierra su sesión y sus chats abiertos vuelven a la fila “Sin asignar”.</p>
+    </div>
+  );
+}
+
+// ---------------- AI bot ----------------
+
+const MODES = [
+  { id: 'off', label: 'Apagado', help: 'Todos los clientes reciben el bot de reglas (menú con botones).' },
+  {
+    id: 'test',
+    label: 'Prueba',
+    help: 'El agente de IA atiende solo a los números de prueba. Úsalo mientras Gemini esté en el plan gratuito: Google puede usar esas conversaciones para entrenar.',
+  },
+  {
+    id: 'on',
+    label: 'Activo para todos',
+    help: 'El agente de IA atiende a todos los clientes. Actívalo solo con un plan de pago (facturación activada en Google), que no usa tus datos para entrenar.',
+  },
+] as const;
+
+function AiBot() {
+  const [cfg, setCfg] = useState<AiBotConfig | null>(null);
+  const [numbers, setNumbers] = useState('');
+  const [busy, setBusy] = useState(false);
+  const flash = useFlash();
+
+  const load = useCallback(async () => {
+    const r = await api<AiBotConfig>('/api/admin/ai-bot');
+    setCfg(r);
+    setNumbers(r.settings.testNumbers.map((n) => `+${n}`).join('\n'));
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!cfg) return <p className="text-sm text-slate-500">Cargando…</p>;
+  const s = cfg.settings;
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const r = await api<{ settings: AiBotConfig['settings'] }>('/api/admin/ai-bot', {
+        method: 'PUT',
+        body: JSON.stringify({ ...s, testNumbers: numbers.split(/[\n,;]+/).map((n) => n.trim()).filter(Boolean) }),
+      });
+      setCfg({ ...cfg!, settings: r.settings });
+      setNumbers(r.settings.testNumbers.map((n) => `+${n}`).join('\n'));
+      flash.show('ok', 'Guardado. El bot usa esta configuración desde el siguiente mensaje.');
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo guardar');
+    }
+  }
+
+  async function createTemplate() {
+    setBusy(true);
+    try {
+      await api('/api/admin/ai-bot/approval-template', { method: 'POST' });
+      flash.show('ok', 'Plantilla "nuevo_pedido_asesor" enviada a revisión de Meta. Revisa su estado en Plantillas.');
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo crear la plantilla');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-4">
+      {flash.node}
+      <div className={`${card} space-y-2 text-sm`}>
+        <p>
+          Agente de IA:{' '}
+          {cfg.configured ? (
+            <span className="font-medium text-emerald-700">Gemini configurado ({cfg.model})</span>
+          ) : (
+            <span className="font-medium text-amber-700">sin GEMINI_API_KEY en .env — responde el bot de reglas</span>
+          )}
+        </p>
+        <p>
+          Dropi:{' '}
+          {cfg.dropiConfigured ? <span className="text-emerald-700">token cargado</span> : <span className="text-amber-700">sin token</span>}
+          <span className="text-slate-500"> · los pedidos aprobados quedan confirmados en el CRM hasta conectar Dropi.</span>
+        </p>
+      </div>
+
+      <div className={`${card} space-y-3`}>
+        <p className="font-medium">¿Quién habla con el agente de IA?</p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {MODES.map((m) => (
+            <label key={m.id} className={`cursor-pointer rounded-lg border p-3 text-sm ${s.mode === m.id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
+              <span className="flex items-center gap-2 font-medium">
+                <input type="radio" name="mode" checked={s.mode === m.id} onChange={() => setCfg({ ...cfg, settings: { ...s, mode: m.id } })} />
+                {m.label}
+              </span>
+              <span className="mt-1 block text-xs text-slate-600">{m.help}</span>
+            </label>
+          ))}
+        </div>
+        {s.mode === 'test' && (
+          <label className="block text-sm">
+            <span className="font-medium">Números de prueba (uno por línea)</span>
+            <textarea rows={3} value={numbers} onChange={(e) => setNumbers(e.target.value)} placeholder="0999 999 999" className={`${input} mt-1 w-full font-mono`} />
+          </label>
+        )}
+      </div>
+
+      <div className={`${card} space-y-2`}>
+        <label className="block text-sm">
+          <span className="font-medium">Información del negocio para el agente</span>
+          <span className="block text-xs text-slate-500">
+            Todo lo que el agente puede afirmar: tiempos de entrega por ciudad, costo de envío, garantía, cambios y devoluciones, horarios. Lo que no esté aquí, no lo promete.
+          </span>
+          <textarea
+            rows={8}
+            maxLength={6000}
+            value={s.businessInfo}
+            onChange={(e) => setCfg({ ...cfg, settings: { ...s, businessInfo: e.target.value } })}
+            className={`${input} mt-1 w-full`}
+          />
+        </label>
+      </div>
+
+      <div className={`${card} space-y-2 text-sm`}>
+        <p className="font-medium">Aviso de pedidos a los asesores</p>
+        <p className="text-slate-600">
+          Cada pedido nuevo llega por WhatsApp a los asesores con número registrado (pestaña Asesores) con botones Aprobar / Rechazar. Si el asesor no le escribió al número del negocio en las últimas 24 h, WhatsApp exige una plantilla aprobada:
+        </p>
+        <button type="button" onClick={() => void createTemplate()} disabled={busy} className="rounded-md border border-slate-200 px-3 py-2 hover:bg-slate-50 disabled:opacity-50">
+          {busy ? 'Enviando…' : 'Crear plantilla de aprobación en Meta'}
+        </button>
+      </div>
+
+      <button className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700">Guardar</button>
+    </form>
+  );
+}
+
+// ---------------- Dropi (official MCP) ----------------
+
+interface DropiToolInfo {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema: unknown;
+}
+
+function Dropi() {
+  const [connectedAt, setConnectedAt] = useState<string | null | undefined>(undefined);
+  const [tools, setTools] = useState<DropiToolInfo[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const flash = useFlash();
+
+  const load = useCallback(async () => {
+    const r = await api<{ connectedAt: string | null }>('/api/integrations/dropi/status');
+    setConnectedAt(r.connectedAt);
+  }, []);
+
+  useEffect(() => {
+    void load();
+    // message after coming back from Dropi's login page
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('dropi') === 'connected') flash.show('ok', '¡Dropi conectado! Ya puedes ver las herramientas disponibles.');
+    if (params.get('dropi_error')) flash.show('error', `No se pudo conectar Dropi: ${params.get('dropi_error')}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
+
+  async function connect() {
+    setBusy(true);
+    try {
+      const r = await api<{ authorizeUrl?: string; connected?: boolean }>('/api/integrations/dropi/connect', { method: 'POST' });
+      if (r.authorizeUrl) window.location.href = r.authorizeUrl;
+      else await load();
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo iniciar la conexión');
+      setBusy(false);
+    }
+  }
+
+  async function loadTools() {
+    setBusy(true);
+    try {
+      setTools((await api<{ tools: DropiToolInfo[] }>('/api/integrations/dropi/tools')).tools);
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'Dropi no respondió');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    if (!confirm('¿Desconectar Dropi? Los pedidos aprobados dejarán de enviarse a Dropi hasta que vuelvas a conectarlo.')) return;
+    await api('/api/integrations/dropi/disconnect', { method: 'POST' });
+    setTools(null);
+    await load();
+  }
+
+  if (connectedAt === undefined) return <p className="text-sm text-slate-500">Cargando…</p>;
+
+  return (
+    <div className="space-y-4">
+      {flash.node}
+      <div className={`${card} space-y-3 text-sm`}>
+        {connectedAt ? (
+          <p className="font-medium text-emerald-700">
+            ✅ Conectado con Dropi{connectedAt !== 'conectado' ? ` desde ${new Date(connectedAt).toLocaleString('es-EC')}` : ''}
+          </p>
+        ) : (
+          <p className="font-medium text-amber-700">Dropi no está conectado</p>
+        )}
+        <p className="text-slate-600">
+          Usamos el <strong>MCP oficial de Dropi</strong>. Al conectar, te llevamos al inicio de sesión de Dropi: elige <strong>Ecuador</strong> y entra con tu usuario. El CRM nunca ve tu contraseña; recibe un permiso que puedes revocar.
+        </p>
+        <p className="text-xs text-slate-500">
+          Dropi permite una sola sesión por cuenta: si conectas otra app (por ejemplo Claude) con el mismo usuario, una puede desconectar a la otra. Lo ideal es un usuario de Dropi solo para el CRM.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => void connect()} disabled={busy} className="rounded-md bg-emerald-600 px-3 py-2 font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+            {connectedAt ? 'Reconectar' : 'Conectar con Dropi'}
+          </button>
+          {connectedAt && (
+            <>
+              <button onClick={() => void loadTools()} disabled={busy} className="rounded-md border border-slate-200 px-3 py-2 hover:bg-slate-50 disabled:opacity-50">
+                {busy ? 'Consultando…' : 'Ver herramientas disponibles'}
+              </button>
+              <button onClick={() => void disconnect()} className="rounded-md border border-red-200 px-3 py-2 text-red-700 hover:bg-red-50">
+                Desconectar
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {tools && (
+        <div className={`${card} space-y-2`}>
+          <p className="font-medium">{tools.length} herramientas de Dropi disponibles</p>
+          <ul className="divide-y divide-slate-100 text-sm">
+            {tools.map((t) => (
+              <li key={t.name} className="py-2">
+                <p className="font-mono text-xs text-emerald-700">{t.name}</p>
+                {t.description && <p className="text-slate-600">{t.description}</p>}
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-xs text-slate-500">Campos</summary>
+                  <pre className="mt-1 max-h-64 overflow-auto rounded bg-slate-50 p-2 text-[11px]">{JSON.stringify(t.inputSchema, null, 2)}</pre>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -374,6 +650,11 @@ function MetaConnection() {
 export default function SettingsPage() {
   const session = useRequireSession();
   const [tab, setTab] = useState<Tab>('agents');
+  // deep link: /settings?tab=dropi (e.g. back from Dropi's login page)
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (t && TABS.some((x) => x.id === t)) setTab(t as Tab);
+  }, []);
   const isAdmin = (session?.user as { role?: string } | undefined)?.role === 'admin';
 
   if (!session) return <main className="flex min-h-screen items-center justify-center text-sm text-slate-500">Cargando…</main>;
@@ -399,6 +680,8 @@ export default function SettingsPage() {
               ))}
             </nav>
             {tab === 'agents' && <Agents />}
+            {tab === 'ai' && <AiBot />}
+            {tab === 'dropi' && <Dropi />}
             {tab === 'hours' && <Hours />}
             {tab === 'quick' && <QuickReplies />}
             {tab === 'meta' && <MetaConnection />}

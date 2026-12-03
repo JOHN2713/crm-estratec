@@ -13,6 +13,7 @@ const LINKS = [
   { href: '/pipeline', label: 'Embudo' },
   { href: '/orders', label: 'Pedidos' },
   { href: '/products', label: 'Productos' },
+  { href: '/campaigns', label: 'Campañas' },
   { href: '/templates', label: 'Plantillas' },
   { href: '/settings', label: 'Ajustes', adminOnly: true },
 ];
