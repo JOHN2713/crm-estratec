@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type OrderRow, type OrderStatus } from '@/lib/api';
+import { api, ApiError, type OrderRow, type OrderStatus, type ShippingQuote } from '@/lib/api';
 import { AppHeader, useRequireSession } from '@/components/AppHeader';
 
 const STATUS: Record<OrderStatus, { label: string; style: string }> = {
@@ -53,12 +53,33 @@ export default function OrdersPage() {
     }
   }
 
-  async function review(id: string, decision: 'approve' | 'reject') {
+  // carrier picked per pending order (default: cheapest quoted)
+  const [carrierPick, setCarrierPick] = useState<Record<string, number>>({});
+  const usable = (q: ShippingQuote[] | null) => (q ?? []).filter((x) => x.cost != null && x.carrierId != null);
+
+  async function quote(id: string) {
+    setBusyId(id);
+    setFlash(null);
+    try {
+      const r = await api<{ message: string }>(`/api/orders/${id}/quote`, { method: 'POST' });
+      setFlash({ kind: 'ok', text: r.message });
+    } catch (e) {
+      setFlash({ kind: 'error', text: e instanceof ApiError ? e.message : 'No se pudo cotizar' });
+    } finally {
+      setBusyId(null);
+      await load();
+    }
+  }
+
+  async function review(id: string, decision: 'approve' | 'reject', carrierId?: number) {
     if (decision === 'reject' && !confirm('¿Rechazar este pedido? La conversación con el cliente quedará asignada a ti para que le escribas.')) return;
     setBusyId(id);
     setFlash(null);
     try {
-      const r = await api<{ message: string }>(`/api/orders/${id}/${decision}`, { method: 'POST' });
+      const r = await api<{ message: string }>(`/api/orders/${id}/${decision}`, {
+        method: 'POST',
+        body: JSON.stringify(decision === 'approve' && carrierId ? { carrierId } : {}),
+      });
       setFlash({ kind: 'ok', text: r.message.replace(/\*/g, '') });
       await load();
     } catch (e) {
@@ -151,10 +172,43 @@ export default function OrdersPage() {
                   </td>
                   <td className="space-y-1 px-3 py-2">
                     {o.status === 'pending_confirmation' ? (
-                      <div className="flex flex-col gap-1">
+                      <div className="flex min-w-[190px] flex-col gap-1">
+                        {usable(o.shippingQuotes).length > 0 ? (
+                          <select
+                            value={carrierPick[o.id] ?? usable(o.shippingQuotes)[0]!.carrierId!}
+                            onChange={(e) => setCarrierPick((s) => ({ ...s, [o.id]: Number(e.target.value) }))}
+                            className="rounded border border-slate-300 px-1 py-1 text-xs"
+                            title="Transportadora para el envío"
+                          >
+                            {usable(o.shippingQuotes).map((q, i) => (
+                              <option key={q.carrierId} value={q.carrierId!}>
+                                🚚 {q.carrier} · ${q.cost!.toFixed(2)}
+                                {i === 0 ? ' (más barata)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <p className="text-[10px] text-slate-500">
+                            {o.shippingQuotedAt ? 'Ninguna transportadora cotizó.' : 'Sin cotización de envío.'}
+                          </p>
+                        )}
+                        {(o.shippingQuotes ?? [])
+                          .filter((q) => q.cost == null && q.error)
+                          .map((q) => (
+                            <p key={q.carrier} className="text-[10px] text-slate-400" title={q.error!}>
+                              {q.carrier}: no disponible
+                            </p>
+                          ))}
                         <button
                           disabled={busyId === o.id}
-                          onClick={() => void review(o.id, 'approve')}
+                          onClick={() => void quote(o.id)}
+                          className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          {o.shippingQuotedAt ? '↻ Actualizar cotización' : '🚚 Cotizar envío'}
+                        </button>
+                        <button
+                          disabled={busyId === o.id}
+                          onClick={() => void review(o.id, 'approve', carrierPick[o.id] ?? usable(o.shippingQuotes)[0]?.carrierId ?? undefined)}
                           className="rounded-md bg-emerald-600 px-2 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
                           ✅ Aprobar
@@ -181,6 +235,12 @@ export default function OrdersPage() {
                             </option>
                           ))}
                       </select>
+                    )}
+                    {o.status !== 'pending_confirmation' && o.shippingCarrier && (
+                      <p className="text-[10px] text-slate-600">
+                        🚚 {o.shippingCarrier}
+                        {o.shippingCost != null && ` · $${o.shippingCost.toFixed(2)}`}
+                      </p>
                     )}
                     {o.dropiOrderId ? (
                       <p className="text-[10px] text-sky-700">

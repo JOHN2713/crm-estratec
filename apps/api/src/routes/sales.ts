@@ -7,6 +7,7 @@ import {
   campaignStats,
   createDropiHook,
   createDropiMcp,
+  quoteOrderShipping,
   sendOrderToDropi,
   loadAiBotSettings,
   normalizePhone,
@@ -153,9 +154,19 @@ export async function salesRoutes(app: FastifyInstance, deps: AppDeps) {
 
   // ---------------- order approval from the CRM ----------------
 
+  /** (Re)quote carriers for a pending order. */
+  app.post('/api/orders/:id/quote', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    if (!(await dropi.isConnected())) return reply.code(409).send({ error: 'not_connected', message: 'Dropi no está conectado (Ajustes → Dropi)' });
+    const r = await quoteOrderShipping(db, dropi, id);
+    if (!r.ok) return reply.code(422).send({ error: 'quote_failed', message: r.message, quotes: r.quotes });
+    return r;
+  });
+
   app.post('/api/orders/:id/:decision', async (req, reply) => {
     const { id, decision } = z.object({ id: z.uuid(), decision: z.enum(['approve', 'reject']) }).parse(req.params);
-    const outcome = await reviewOrder(approvals, { orderId: id, decision, userId: req.user!.id });
+    const { carrierId } = z.object({ carrierId: z.coerce.number().int().positive().nullish() }).parse(req.body ?? {});
+    const outcome = await reviewOrder(approvals, { orderId: id, decision, userId: req.user!.id, carrierId });
     if (!outcome.ok) return reply.code(409).send({ error: 'not_pending', message: outcome.message });
     return { message: outcome.message, order: outcome.order };
   });

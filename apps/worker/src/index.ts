@@ -7,6 +7,7 @@ import {
   buyerInsight,
   createDropiHook,
   createDropiMcp,
+  quoteOrderShipping,
   syncDropiStatuses,
   GeminiClient,
   LocalStorageDriver,
@@ -71,6 +72,7 @@ const approvals: ApprovalDeps = {
   enqueueOutgoing,
   onApproved: createDropiHook(db, { dropi, countryCode: env.DEFAULT_COUNTRY_CODE }),
   buyerInsight: async (waId) => ((await dropi.isConnected()) ? buyerInsight(dropi, waId, env.DEFAULT_COUNTRY_CODE) : null),
+  quoteShipping: async (orderId) => ((await dropi.isConnected()) ? quoteOrderShipping(db, dropi, orderId) : null),
 };
 
 // The AI agent only answers who the "ai_bot" setting allows (test numbers / everyone).

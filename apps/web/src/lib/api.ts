@@ -99,6 +99,13 @@ export interface Product {
   updatedAt: string;
 }
 
+export interface ShippingQuote {
+  carrierId: number | null;
+  carrier: string;
+  cost: number | null;
+  error: string | null;
+}
+
 export interface DropiProduct {
   id: number;
   name: string;
@@ -128,6 +135,11 @@ export interface OrderRow {
     dropiStatus: string | null;
     dropiOrderId: string | null;
     dropiError: string | null;
+    shippingQuotes: ShippingQuote[] | null;
+    shippingQuotedAt: string | null;
+    distributionCompanyId: number | null;
+    shippingCarrier: string | null;
+    shippingCost: number | null;
     reviewedAt: string | null;
     createdByType: string;
     conversationId: string | null;
