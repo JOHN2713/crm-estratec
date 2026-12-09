@@ -43,6 +43,13 @@
       "when": 1796318805217,
       "tag": "0005_nostalgic_the_hand",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796826427703,
+      "tag": "0006_outgoing_bishop",
+      "breakpoints": true
     }
   ]
 }

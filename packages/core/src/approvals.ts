@@ -10,6 +10,7 @@ import {
 } from '@crm/db';
 import { SOCKET_EVENTS, type Publisher } from '@crm/shared';
 import type { OutgoingContent } from '@crm/whatsapp';
+import { usableQuotes } from './dropi-orders';
 import { createOutboundMessage } from './outbound';
 import { isWindowOpen } from './window';
 
@@ -34,12 +35,47 @@ export interface ApprovalDeps {
   onApproved?: (orderId: string) => Promise<{ ok: boolean; message: string }>;
   /** one line about the buyer's delivery history (Dropi fingerprint), shown to approvers */
   buyerInsight?: (waId: string) => Promise<string | null>;
+  /** quotes the carriers for an order and stores them on it (Dropi) */
+  quoteShipping?: (orderId: string) => Promise<unknown>;
 }
 
 type Order = typeof orders.$inferSelect;
 const money = (n: number) => `$${Number(n).toFixed(2)}`;
 
-export const APPROVAL_PAYLOAD = /^(approve|reject):([0-9a-f-]{36})$/;
+/** approve:<orderId>[:<carrierId>] · reject:<orderId> */
+export const APPROVAL_PAYLOAD = /^(approve|reject):([0-9a-f-]{36})(?::(\d+))?$/;
+
+/**
+ * WhatsApp list to approve the order choosing the carrier (one tap = carrier + approval).
+ * Lists allow 10 rows: up to 9 carriers + "Rechazar".
+ */
+export function carrierChoiceMessage(order: Order, body: string): OutgoingContent | null {
+  const options = usableQuotes(order.shippingQuotes).slice(0, 9);
+  if (!options.length) return null;
+  return {
+    kind: 'list',
+    body,
+    buttonText: 'Aprobar o rechazar',
+    footer: 'Elige la transportadora para aprobar',
+    sections: [
+      {
+        title: 'Aprobar con…',
+        rows: options.map((q, i) => ({
+          id: `approve:${order.id}:${q.carrierId}`,
+          title: `✅ ${q.carrier}`.slice(0, 24),
+          description: `Envío ${money(q.cost!)}${i === 0 ? ' · la más barata' : ''}`,
+        })),
+      },
+      { title: 'No enviar', rows: [{ id: `reject:${order.id}`, title: '❌ Rechazar pedido', description: 'El chat pasa a ti para hablar con el cliente' }] },
+    ],
+  };
+}
+
+function shippingLines(order: Order): string {
+  const options = usableQuotes(order.shippingQuotes);
+  if (!options.length) return '';
+  return `\n\n🚚 Envío: ${options.map((q) => `${q.carrier} ${money(q.cost!)}`).join(' · ')}`;
+}
 
 /** Non-closed conversation of a contact, opening one if needed (keeps the 24h window). */
 async function conversationFor(db: Db, contactId: string) {
@@ -99,6 +135,8 @@ function orderSummary(o: Order) {
  */
 export async function notifyApprovers(deps: ApprovalDeps, orderId: string) {
   const { db } = deps;
+  // quote carriers first so the agent chooses one while approving
+  if (deps.quoteShipping) await deps.quoteShipping(orderId).catch(() => null);
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) return { notified: 0, skipped: 0 };
 
@@ -132,15 +170,20 @@ export async function notifyApprovers(deps: ApprovalDeps, orderId: string) {
 
     let sent = false;
     if (isWindowOpen(conv.windowExpiresAt)) {
-      sent = await sendSystem(deps, conv.id, {
-        kind: 'buttons',
-        body: s.text,
-        footer: 'Responde con un botón',
-        buttons: [
-          { id: `approve:${order.id}`, title: '✅ Aprobar' },
-          { id: `reject:${order.id}`, title: '❌ Rechazar' },
-        ],
-      });
+      const list = carrierChoiceMessage(order, `${s.text}${shippingLines(order)}`);
+      sent = await sendSystem(
+        deps,
+        conv.id,
+        list ?? {
+          kind: 'buttons',
+          body: s.text,
+          footer: 'Responde con un botón',
+          buttons: [
+            { id: `approve:${order.id}`, title: '✅ Aprobar' },
+            { id: `reject:${order.id}`, title: '❌ Rechazar' },
+          ],
+        },
+      );
     } else if (template) {
       sent = await sendSystem(
         deps,
@@ -188,11 +231,27 @@ export type ReviewOutcome =
  */
 export async function reviewOrder(
   deps: ApprovalDeps,
-  input: { orderId: string; decision: 'approve' | 'reject'; userId: string },
+  input: {
+    orderId: string;
+    decision: 'approve' | 'reject';
+    userId: string;
+    /** Dropi carrier chosen by the agent; omitted → cheapest quoted (or Dropi decides if none) */
+    carrierId?: number | null;
+  },
 ): Promise<ReviewOutcome> {
   const { db } = deps;
   const [user] = await db.select().from(users).where(and(eq(users.id, input.userId), eq(users.isActive, true)));
   if (!user) return { ok: false, message: 'Usuario no autorizado' };
+
+  // carrier: must be one of the quoted options
+  let carrier: { distributionCompanyId: number; shippingCarrier: string; shippingCost: number } | null = null;
+  if (input.decision === 'approve') {
+    const [current] = await db.select({ quotes: orders.shippingQuotes }).from(orders).where(eq(orders.id, input.orderId));
+    const options = usableQuotes(current?.quotes);
+    const chosen = input.carrierId ? options.find((q) => q.carrierId === input.carrierId) : options[0];
+    if (input.carrierId && !chosen) return { ok: false, message: 'Esa transportadora no está entre las cotizadas para este pedido. Vuelve a cotizar.' };
+    if (chosen) carrier = { distributionCompanyId: chosen.carrierId!, shippingCarrier: chosen.carrier, shippingCost: chosen.cost! };
+  }
 
   const now = new Date();
   const [order] = await db
@@ -201,6 +260,7 @@ export async function reviewOrder(
       status: input.decision === 'approve' ? 'confirmed' : 'cancelled',
       reviewedByUserId: user.id,
       reviewedAt: now,
+      ...(carrier ?? {}),
     })
     .where(and(eq(orders.id, input.orderId), eq(orders.status, 'pending_confirmation')))
     .returning();
@@ -216,7 +276,7 @@ export async function reviewOrder(
     action: input.decision === 'approve' ? 'order.approved' : 'order.rejected',
     actorType: 'user',
     actorId: user.id,
-    data: { number: order.number, by: user.name },
+    data: { number: order.number, by: user.name, ...(carrier && { carrier: carrier.shippingCarrier, shippingCost: carrier.shippingCost }) },
   });
 
   if (input.decision === 'approve') {
@@ -231,7 +291,8 @@ export async function reviewOrder(
       const r = await deps.onApproved(order.id);
       dropi = r.ok ? ` ${r.message}` : ` ⚠ ${r.message}`;
     }
-    return { ok: true, order, message: `✅ Pedido #${order.number} aprobado por ${user.name}.${dropi}` };
+    const via = carrier ? ` Envío por ${carrier.shippingCarrier} (${money(carrier.shippingCost)}).` : '';
+    return { ok: true, order, message: `✅ Pedido #${order.number} aprobado por ${user.name}.${via}${dropi}` };
   }
 
   // rejected: a person follows up with the customer
@@ -261,7 +322,21 @@ export async function handleApprovalReply(
     .where(and(eq(users.whatsappPhone, input.fromWaId), eq(users.isActive, true)));
   if (!user) return null; // not staff: treat as a normal customer message
 
-  const outcome = await reviewOrder(deps, { orderId: m[2]!, decision: m[1] as 'approve' | 'reject', userId: user.id });
+  const decision = m[1] as 'approve' | 'reject';
+  const carrierId = m[3] ? Number(m[3]) : null;
+
+  // "Aprobar" from the template has no carrier: ask for it now (their 24h window just opened)
+  if (decision === 'approve' && !carrierId) {
+    const [order] = await deps.db.select().from(orders).where(eq(orders.id, m[2]!));
+    if (order?.status === 'pending_confirmation' && usableQuotes(order.shippingQuotes).length > 1) {
+      const list = carrierChoiceMessage(order, `${orderSummary(order).text}${shippingLines(order)}`);
+      if (list && (await sendSystem(deps, input.conversationId, list))) {
+        return { ok: true as const, order, message: 'Se pidió elegir la transportadora' };
+      }
+    }
+  }
+
+  const outcome = await reviewOrder(deps, { orderId: m[2]!, decision, userId: user.id, carrierId });
   await sendSystem(deps, input.conversationId, { kind: 'text', body: outcome.message });
   return outcome;
 }

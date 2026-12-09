@@ -6,7 +6,7 @@ import { resetDb } from '@crm/db/test';
 import type { DropiMcp } from '@crm/dropi';
 import { parseWebhook } from '@crm/whatsapp';
 import { createOrder } from './commerce';
-import { mapDropiStatus, resolveDropiCity, sendOrderToDropi, splitName, toNationalPhone } from './dropi-orders';
+import { mapDropiStatus, quoteOrderShipping, resolveDropiCity, sendOrderToDropi, splitName, toNationalPhone } from './dropi-orders';
 import { processInboundMessage } from './inbound';
 
 const { db, sql } = createDb();
@@ -30,6 +30,17 @@ function fakeDropi(onCreate: (args: Record<string, unknown>) => unknown = () => 
         };
       }
       if (name === 'create_order') return onCreate(args);
+      if (name === 'list_carriers') return { items: [{ id: 4, name: 'GINTRACOM' }, { id: 2, name: 'SERVIENTREGA' }, { id: 3, name: 'VELOCES' }] };
+      if (name === 'quote_shipping') {
+        return {
+          carriers: [
+            { carrier: 'SERVIENTREGA', shipping_cost: 5.38, error: null },
+            { carrier: 'GINTRACOM', shipping_cost: 4.3, error: null },
+            { carrier: 'VELOCES', shipping_cost: null, error: 'Sin cobertura en el destino' },
+          ],
+          currency: 'USD',
+        };
+      }
       throw new Error(`unexpected tool ${name}`);
     },
   };
@@ -54,7 +65,7 @@ describe('helpers', () => {
   });
 
   it('picks the exact city inside the province (Quito, not Puerto Quito)', async () => {
-    expect(await resolveDropiCity(fakeDropi(), 'Pichincha', 'quito')).toEqual({ city: 'QUITO', province: 'PICHINCHA' });
+    expect(await resolveDropiCity(fakeDropi(), 'Pichincha', 'quito')).toMatchObject({ city: 'QUITO', province: 'PICHINCHA', cityId: 802 });
     await expect(resolveDropiCity(fakeDropi(), 'Guayas', 'quito')).rejects.toThrow(/no encontró/);
   });
 });
@@ -81,6 +92,31 @@ describe('sendOrderToDropi', () => {
       createdBy: { type: 'bot' },
     });
     orderId = order.id;
+  });
+
+  it('quotes carriers, maps their ids and stores them cheapest first', async () => {
+    const dropi = fakeDropi();
+    const r = await quoteOrderShipping(db, dropi, orderId);
+    expect(r.ok).toBe(true);
+    const call = dropi.calls.find((c) => c.name === 'quote_shipping')!;
+    expect(call.args).toMatchObject({
+      cash_on_delivery: true,
+      destination_city: { id: 802 },
+      products: [{ id: 173261, type: 'SIMPLE', quantity: 2, price: 24.99 }],
+    });
+    const [o] = await db.select().from(orders).where(eq(orders.id, orderId));
+    expect(o!.shippingQuotes).toEqual([
+      { carrierId: 4, carrier: 'GINTRACOM', cost: 4.3, error: null },
+      { carrierId: 2, carrier: 'SERVIENTREGA', cost: 5.38, error: null },
+      { carrierId: 3, carrier: 'VELOCES', cost: null, error: 'Sin cobertura en el destino' },
+    ]);
+  });
+
+  it('sends the carrier chosen by the agent', async () => {
+    await db.update(orders).set({ status: 'confirmed', distributionCompanyId: 2, shippingCarrier: 'SERVIENTREGA' }).where(eq(orders.id, orderId));
+    const dropi = fakeDropi();
+    await sendOrderToDropi(db, dropi, orderId);
+    expect(dropi.calls.find((c) => c.name === 'create_order')!.args).toMatchObject({ distribution_company_id: 2 });
   });
 
   it('only sends confirmed orders', async () => {

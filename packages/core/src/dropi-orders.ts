@@ -30,6 +30,17 @@ interface DropiCity {
   id: number;
   department_id: number;
   name: string;
+  cod_dane?: string;
+  zip_code?: string | null;
+}
+
+/** One carrier option for an order, as stored in orders.shipping_quotes. */
+export interface ShippingQuote {
+  carrierId: number | null;
+  carrier: string;
+  cost: number | null;
+  /** reason Dropi gives when this carrier cannot ship it */
+  error: string | null;
 }
 interface DropiDepartment {
   id: number;
@@ -39,7 +50,11 @@ interface DropiDepartment {
 const itemsOf = <T>(v: unknown): T[] => (Array.isArray((v as { items?: unknown })?.items) ? ((v as { items: T[] }).items) : []);
 
 /** Finds Dropi's spelling of the city inside the province (avoids "Quito" → "Puerto Quito"). */
-export async function resolveDropiCity(dropi: DropiMcp, province: string, city: string): Promise<{ city: string; province: string }> {
+export async function resolveDropiCity(
+  dropi: DropiMcp,
+  province: string,
+  city: string,
+): Promise<{ city: string; province: string; cityId: number; codDane: string | null; zipCode: string | null }> {
   const canonical = normalizeProvince(province);
   if (!canonical) throw new Error(`Provincia no válida: ${province}`);
   const departments = itemsOf<DropiDepartment>(await dropi.callTool('list_departments', {}));
@@ -56,7 +71,68 @@ export async function resolveDropiCity(dropi: DropiMcp, province: string, city: 
         : `Dropi no encontró la ciudad "${city}" en ${dept.name}. Corrige la ciudad del pedido.`,
     );
   }
-  return { city: pick.name, province: dept.name };
+  return { city: pick.name, province: dept.name, cityId: pick.id, codDane: pick.cod_dane || null, zipCode: pick.zip_code ?? null };
+}
+
+/**
+ * Asks Dropi what each carrier charges to deliver this order (cash on delivery) and stores
+ * the options on the order, cheapest first. Quoting reserves nothing in Dropi.
+ */
+export async function quoteOrderShipping(db: Db, dropi: DropiMcp, orderId: string): Promise<{ ok: boolean; quotes: ShippingQuote[]; message: string }> {
+  const [row] = await db
+    .select({ order: orders, product: products })
+    .from(orders)
+    .leftJoin(products, eq(products.id, orders.productId))
+    .where(eq(orders.id, orderId));
+  if (!row) return { ok: false, quotes: [], message: 'Pedido no encontrado' };
+  const { order, product } = row;
+  if (!product?.dropiProductId) return { ok: false, quotes: [], message: `“${order.productName}” no está vinculado a Dropi` };
+  if (!order.province) return { ok: false, quotes: [], message: 'El pedido no tiene provincia' };
+
+  try {
+    const place = await resolveDropiCity(dropi, order.province, order.city);
+    const [quote, carriers] = await Promise.all([
+      dropi.callTool('quote_shipping', {
+        cash_on_delivery: true,
+        destination_city: { id: place.cityId, ...(place.codDane && { dane_code: place.codDane }), zip_code: place.zipCode },
+        products: [
+          {
+            id: product.dropiProductId,
+            type: product.dropiVariationId ? 'VARIABLE' : 'SIMPLE',
+            quantity: order.quantity,
+            price: order.unitPrice,
+            ...(product.dropiVariationId && { variation_id: product.dropiVariationId }),
+          },
+        ],
+        direction: order.address,
+      }) as Promise<{ carriers?: { carrier?: string; shipping_cost?: number | null; error?: string | null }[] }>,
+      dropi.callTool('list_carriers', {}) as Promise<{ items?: { id: number; name: string }[] }>,
+    ]);
+    const ids = new Map((carriers.items ?? []).map((c) => [fold(c.name), c.id]));
+    const quotes: ShippingQuote[] = (quote.carriers ?? [])
+      .map((c) => ({
+        carrierId: ids.get(fold(c.carrier ?? '')) ?? null,
+        carrier: c.carrier ?? '¿?',
+        cost: typeof c.shipping_cost === 'number' ? c.shipping_cost : null,
+        error: c.error ?? null,
+      }))
+      .sort((a, b) => (a.cost ?? Infinity) - (b.cost ?? Infinity));
+
+    await db.update(orders).set({ shippingQuotes: quotes, shippingQuotedAt: new Date() }).where(eq(orders.id, orderId));
+    const usable = quotes.filter((q) => q.cost != null && q.carrierId != null);
+    return {
+      ok: usable.length > 0,
+      quotes,
+      message: usable.length ? `${usable.length} transportadoras disponibles` : 'Ninguna transportadora pudo cotizar este envío',
+    };
+  } catch (err) {
+    return { ok: false, quotes: [], message: (err as Error).message };
+  }
+}
+
+/** Carriers the agent can choose (quoted with a price and known id). */
+export function usableQuotes(quotes: unknown): ShippingQuote[] {
+  return (Array.isArray(quotes) ? (quotes as ShippingQuote[]) : []).filter((q) => q.cost != null && q.carrierId != null);
 }
 
 export interface DropiSendResult {
@@ -100,6 +176,8 @@ export async function sendOrderToDropi(db: Db, dropi: DropiMcp, orderId: string,
       notes: [`CRM #${order.number}`, order.notes].filter(Boolean).join(' · ').slice(0, 300),
       shop_order_id: order.id,
       shop_order_number: String(order.number),
+      // carrier chosen by the agent; omitted → Dropi picks one
+      ...(order.distributionCompanyId && { distribution_company_id: order.distributionCompanyId }),
       products: [
         {
           id: product.dropiProductId,
@@ -125,7 +203,7 @@ export async function sendOrderToDropi(db: Db, dropi: DropiMcp, orderId: string,
       entityId: orderId,
       action: 'order.dropi_created',
       actorType: 'system',
-      data: { dropiOrderId: dropiId, status, city: place.city, province: place.province },
+      data: { dropiOrderId: dropiId, status, city: place.city, province: place.province, carrier: order.shippingCarrier },
     });
     return { ok: true, message: `Orden Dropi #${dropiId} creada (${status}).` };
   } catch (err) {

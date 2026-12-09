@@ -134,6 +134,63 @@ describe('handleApprovalReply (WhatsApp buttons)', () => {
   });
 });
 
+describe('carrier choice', () => {
+  const QUOTES = [
+    { carrierId: 4, carrier: 'GINTRACOM', cost: 4.3, error: null },
+    { carrierId: 2, carrier: 'SERVIENTREGA', cost: 5.38, error: null },
+    { carrierId: 3, carrier: 'VELOCES', cost: null, error: 'Sin cobertura' },
+  ];
+
+  async function quotedOrder() {
+    const p = await pendingOrder();
+    await db.update(orders).set({ shippingQuotes: QUOTES, shippingQuotedAt: new Date() }).where(eq(orders.id, p.order.id));
+    return p;
+  }
+
+  it('the approval message is a list: one row per quoted carrier (cheapest first) + reject', async () => {
+    await approverWindowOpen();
+    const { order } = await quotedOrder();
+    await notifyApprovers({ ...deps, quoteShipping: async () => null }, order.id);
+    const [agentContact] = await db.select().from(contacts).where(eq(contacts.waId, AGENT_PHONE));
+    const sent = (await db.select().from(messages).where(eq(messages.contactId, agentContact!.id))).find((m) => m.direction === 'outbound');
+    const payload = sent!.payload as { kind: string; sections: { rows: { id: string; title: string }[] }[] };
+    expect(payload.kind).toBe('list');
+    const rows = payload.sections.flatMap((s) => s.rows);
+    expect(rows.map((r) => r.id)).toEqual([`approve:${order.id}:4`, `approve:${order.id}:2`, `reject:${order.id}`]);
+    expect(rows.every((r) => r.title.length <= 24)).toBe(true);
+    expect(sent!.body).toContain('GINTRACOM $4.30');
+  });
+
+  it('approving with a carrier stores it; an unquoted carrier is refused', async () => {
+    const { order } = await quotedOrder();
+    const bad = await reviewOrder(deps, { orderId: order.id, decision: 'approve', userId: agentId, carrierId: 3 });
+    expect(bad.ok).toBe(false);
+    const r = await reviewOrder(deps, { orderId: order.id, decision: 'approve', userId: agentId, carrierId: 2 });
+    expect(r).toMatchObject({ ok: true, order: { distributionCompanyId: 2, shippingCarrier: 'SERVIENTREGA', shippingCost: 5.38 } });
+    expect(r.message).toContain('SERVIENTREGA');
+  });
+
+  it('approving without a carrier uses the cheapest quoted one', async () => {
+    const { order } = await quotedOrder();
+    const r = await reviewOrder(deps, { orderId: order.id, decision: 'approve', userId: agentId });
+    expect(r).toMatchObject({ ok: true, order: { distributionCompanyId: 4, shippingCarrier: 'GINTRACOM' } });
+  });
+
+  it('WhatsApp: "Aprobar" without carrier (template) asks to choose instead of approving', async () => {
+    await approverWindowOpen();
+    const { order, conversationId } = await quotedOrder();
+    const r = await handleApprovalReply(deps, { fromWaId: AGENT_PHONE, replyId: `approve:${order.id}`, conversationId });
+    expect(r?.message).toMatch(/elegir la transportadora/);
+    const [o] = await db.select().from(orders).where(eq(orders.id, order.id));
+    expect(o!.status).toBe('pending_confirmation');
+
+    const done = await handleApprovalReply(deps, { fromWaId: AGENT_PHONE, replyId: `approve:${order.id}:4`, conversationId });
+    expect(done).toMatchObject({ ok: true });
+    const [after] = await db.select().from(orders).where(eq(orders.id, order.id));
+    expect(after).toMatchObject({ status: 'confirmed', distributionCompanyId: 4 });
+  });
+});
+
 describe('runBot engine selection', () => {
   const aiEngine: BotEngine = { handle: vi.fn(async () => ({ action: 'reply' as const, messages: [{ kind: 'text' as const, body: 'Hola desde la IA' }], state: null })) };
   const failingAi: BotEngine = { handle: vi.fn(async () => { throw new Error('429 quota'); }) };

@@ -1,4 +1,4 @@
-import { boolean, index, integer, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { id, timestamps } from './_common';
 import { users } from './auth';
 import { contacts, conversations } from './crm';
@@ -57,6 +57,13 @@ export const orders = pgTable(
     reviewedByUserId: uuid().references(() => users.id, { onDelete: 'set null' }),
     reviewedAt: timestamp({ withTimezone: true }),
     campaignId: uuid().references(() => campaigns.id, { onDelete: 'set null' }),
+    /** carriers quoted by Dropi for this order: [{ carrierId, carrier, cost, error }] sorted by cost */
+    shippingQuotes: jsonb(),
+    shippingQuotedAt: timestamp({ withTimezone: true }),
+    /** carrier chosen by the agent when approving (Dropi distribution_company_id) */
+    distributionCompanyId: integer(),
+    shippingCarrier: text(),
+    shippingCost: numeric({ precision: 10, scale: 2, mode: 'number' }),
     dropiOrderId: text(),
     dropiStatus: text(),
     dropiError: text(),
