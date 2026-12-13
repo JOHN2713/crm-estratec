@@ -43,6 +43,11 @@ export function createAuth(db: Db, env: Env) {
     advanced: {
       // ids are uuid columns with a DB default
       database: { generateId: false },
+      // In production the dashboard and the API are on different sites (separate Railway
+      // domains): the session cookie must be cross-site or REST/Socket.IO auth fails.
+      ...(env.NODE_ENV === 'production' && {
+        defaultCookieAttributes: { sameSite: 'none' as const, secure: true },
+      }),
     },
   });
 }

@@ -112,4 +112,5 @@ const shutdown = async () => {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-await app.listen({ port: env.API_PORT, host: '0.0.0.0' });
+// Railway and other PaaS assign the public port through PORT; API_PORT is the local default.
+await app.listen({ port: Number(process.env.PORT ?? env.API_PORT), host: '0.0.0.0' });

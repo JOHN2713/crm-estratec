@@ -280,6 +280,26 @@ Ninguna prueba envía mensajes ni crea órdenes reales.
 
 ---
 
+## Despliegue en Railway
+
+Cuatro servicios dentro de un mismo proyecto (la red privada `*.railway.internal` los conecta sin configuración extra):
+
+| Servicio | Tipo | Notas |
+|---|---|---|
+| `postgres` | Imagen Docker `pgvector/pgvector:pg16` | Volumen en `/var/lib/postgresql/data`. El Postgres nativo de Railway **no** incluye pgvector y la primera migración hace `CREATE EXTENSION vector` |
+| `redis` | Database → Redis | Referenciar `${{Redis.REDIS_URL}}` en el backend |
+| `backend` | Repo de GitHub | Start: `node scripts/start-backend.mjs` (aplica migraciones y corre API + worker juntos). Volumen en `/data` y `STORAGE_LOCAL_PATH=/data` |
+| `web` | Repo de GitHub | Build: `pnpm --filter @crm/web build`. Start: `pnpm --filter @crm/web start`. Variable `NEXT_PUBLIC_API_URL=https://<dominio-backend>` |
+
+Reglas del despliegue:
+
+- **No definir `PUBLIC_WEBHOOK_URL`** en Railway: esa variable activa el modo "túnel solo-webhook" que bloquea la API y Socket.IO; allí el dominio público es el único que existe.
+- API y worker corren en el mismo servicio para compartir el volumen de medios (Railway no comparte volúmenes entre servicios). Para separarlos hace falta implementar el `StorageDriver` S3.
+- `NODE_ENV=production` activa cookies `SameSite=None; Secure` (web y API viven en dominios distintos) y el puerto lo asigna Railway vía `PORT`.
+- `WHATSAPP_ACCESS_TOKEN` debe ser el token **permanente de System User**, no el temporal de 24 h del panel de Meta.
+
+---
+
 ## Historial de fases
 
 | Fase | Contenido |
@@ -297,7 +317,7 @@ Ninguna prueba envía mensajes ni crea órdenes reales.
 
 ## Pendientes y próximos pasos
 
-- **Despliegue en la nube** (recomendado: Railway) para operar 24/7 sin depender de una PC ni de ngrok. Requiere almacenamiento de archivos en S3 (bucket) y un dominio propio.
+- **Almacenamiento S3** para los medios (hoy van en un volumen de Railway) y así poder separar API y worker en servicios independientes.
 - **Gemini de pago** antes de activar el agente para todos los clientes.
 - **Plantilla `nuevo_pedido_asesor`** aprobada en Meta, para avisar a asesores fuera de su ventana de 24 h. Se crea desde *Ajustes → Bot IA*.
 - **Transcripción de audios** (el campo `messages.transcription` ya existe).

@@ -21,7 +21,8 @@
     "@crm/shared": "workspace:*",
     "better-auth": "^1.7.29",
     "drizzle-orm": "^0.45.2",
-    "postgres": "^3.4.7"
+    "postgres": "^3.4.7",
+    "tsx": "^4.20.5"
   },
   "devDependencies": {
     "drizzle-kit": "^0.31.4"
