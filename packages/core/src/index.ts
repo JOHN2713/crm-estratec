@@ -20,6 +20,7 @@ export * from './inbound';
 export * from './outbound';
 export * from './phone';
 export * from './status';
+export * from './staff';
 export * from './storage';
 export * from './templates';
 export * from './whatsapp-health';

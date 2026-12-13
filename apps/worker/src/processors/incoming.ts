@@ -6,11 +6,14 @@ import {
   applyStatusUpdate,
   applyTemplateStatusUpdate,
   attributeCampaign,
+  drainQueue,
   handleApprovalReply,
   handoffConversation,
   notifyAssignedAgent,
   processInboundMessage,
+  recognizeStaffByPhone,
   runBot,
+  sendSystem,
   type ApprovalDeps,
   type BotRunnerDeps,
 } from '@crm/core';
@@ -66,6 +69,10 @@ export function createIncomingProcessor(deps: IncomingDeps) {
         const { message, conversation, contact } = result;
         log.info({ conversationId: conversation.id, type: message.type }, 'inbound message stored');
 
+        // Agents are recognized by their WhatsApp number: their first message of the day
+        // marks them online and their chats never enter the sales-bot flow.
+        const staff = await recognizeStaffByPhone(db, contact.waId);
+
         if (message.mediaId) {
           await mediaQueue.add(
             'download',
@@ -77,7 +84,7 @@ export function createIncomingProcessor(deps: IncomingDeps) {
         if (whatsapp && message.type !== 'reaction') {
           // Blue checks (+ "typing…" when the bot will answer). Not critical: never fail the job for it.
           whatsapp
-            .markAsRead(msg.wamid, { typing: conversation.botActive })
+            .markAsRead(msg.wamid, { typing: conversation.botActive && !staff })
             .catch((err: unknown) => log.warn({ err }, 'markAsRead failed'));
         }
 
@@ -98,6 +105,31 @@ export function createIncomingProcessor(deps: IncomingDeps) {
             log.info({ ok: outcome.ok, message: outcome.message }, 'order review from WhatsApp');
             continue;
           }
+        }
+
+        // Staff: no sales bot, no campaign attribution. Coming online drains the queue.
+        if (staff) {
+          if (staff.wasOffline && bot) {
+            const drained = await drainQueue(db).catch(() => []);
+            for (const a of drained) {
+              await publisher.emit(SOCKET_EVENTS.conversationAssigned, a, { userId: a.userId });
+              await notifyAssignedAgent({ db, publisher, enqueueOutgoing: bot.enqueueOutgoing, webUrl: bot.webUrl }, a.conversationId, a.userId).catch(
+                (e: unknown) => log.warn({ e }, 'agent WhatsApp alert failed'),
+              );
+            }
+            await sendSystem(
+              { db, publisher, enqueueOutgoing: bot.enqueueOutgoing },
+              conversation.id,
+              {
+                kind: 'text',
+                body: drained.length
+                  ? `✅ Hola ${staff.name}, ya estás *en línea*. Te asigné ${drained.length} chat${drained.length === 1 ? '' : 's'} que estaba${drained.length === 1 ? '' : 'n'} en la fila.`
+                  : `✅ Hola ${staff.name}, ya estás *en línea*. Cuando un cliente pida un asesor te aviso por aquí.`,
+              },
+            );
+            log.info({ userId: staff.id, drained: drained.length }, 'agent came online via WhatsApp');
+          }
+          continue;
         }
 
         // Which ad brought them (Meta referral or a TikTok code in the text)

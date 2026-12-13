@@ -48,6 +48,7 @@ const toDraft = (p: Product): Draft => ({
 
 export default function ProductsPage() {
   const session = useRequireSession();
+  const isAdmin = (session?.user as { role?: string } | undefined)?.role === 'admin';
   const [products, setProducts] = useState<Product[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -59,6 +60,20 @@ export default function ProductsPage() {
   useEffect(() => {
     if (session) void load();
   }, [session, load]);
+
+  async function remove(p: Product) {
+    if (!confirm(`¿Eliminar "${p.name}"? Los pedidos ya registrados conservan su nombre y precio.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/products/${p.id}`, { method: 'DELETE' });
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'No se pudo eliminar el producto');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function edit(d: Draft) {
     setDraft(d);
@@ -134,6 +149,8 @@ export default function ProductsPage() {
         </div>
 
         {showImport && <DropiImport onImported={() => void load()} />}
+
+        {error && !draft && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 
         {draft && (
           <form onSubmit={save} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-[180px_1fr]">
@@ -247,10 +264,15 @@ export default function ProductsPage() {
                       {p.isActive ? 'Activo' : 'Inactivo'}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right">
+                  <td className="space-x-1 px-3 py-2 text-right">
                     <button onClick={() => edit(toDraft(p))} className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:bg-slate-50">
                       Editar
                     </button>
+                    {isAdmin && (
+                      <button disabled={busy} onClick={() => void remove(p)} className="rounded-md border border-red-200 px-2 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50">
+                        Eliminar
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

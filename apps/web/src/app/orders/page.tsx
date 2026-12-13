@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type OrderRow, type OrderStatus, type ShippingQuote } from '@/lib/api';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { api, ApiError, type OrderRow, type OrderStatus, type Product, type ShippingQuote } from '@/lib/api';
 import { AppHeader, useRequireSession } from '@/components/AppHeader';
 
 const STATUS: Record<OrderStatus, { label: string; style: string }> = {
@@ -30,9 +30,26 @@ const dateFmt = new Intl.DateTimeFormat('es-EC', {
   timeZone: 'America/Guayaquil',
 });
 
+type OrderDraft = {
+  id?: string;
+  waId: string;
+  customerName: string;
+  productId: string;
+  quantity: string;
+  province: string;
+  city: string;
+  address: string;
+  notes: string;
+};
+
+const emptyDraft: OrderDraft = { waId: '', customerName: '', productId: '', quantity: '1', province: '', city: '', address: '', notes: '' };
+
 export default function OrdersPage() {
   const session = useRequireSession();
+  const isAdmin = (session?.user as { role?: string } | undefined)?.role === 'admin';
   const [rows, setRows] = useState<OrderRow[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [draft, setDraft] = useState<OrderDraft | null>(null);
   const [filter, setFilter] = useState<'pending' | 'all'>('all');
   const [flash, setFlash] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -41,6 +58,71 @@ export default function OrdersPage() {
   useEffect(() => {
     if (session) void load();
   }, [session, load]);
+  useEffect(() => {
+    if (isAdmin) void api<Product[]>('/api/products').then(setProducts).catch(() => {});
+  }, [isAdmin]);
+
+  async function saveDraft(e: FormEvent) {
+    e.preventDefault();
+    if (!draft) return;
+    setBusyId(draft.id ?? 'new');
+    setFlash(null);
+    const body = JSON.stringify({
+      ...(draft.id ? {} : { waId: draft.waId }),
+      customerName: draft.customerName,
+      productId: draft.productId,
+      quantity: Number(draft.quantity),
+      province: draft.province || null,
+      city: draft.city,
+      address: draft.address,
+      notes: draft.notes || null,
+    });
+    try {
+      if (draft.id) {
+        await api(`/api/orders/${draft.id}`, { method: 'PUT', body });
+        setFlash({ kind: 'ok', text: 'Pedido actualizado.' });
+      } else {
+        await api('/api/orders', { method: 'POST', body });
+        setFlash({ kind: 'ok', text: 'Pedido creado y confirmado. Ya puedes enviarlo a Dropi.' });
+      }
+      setDraft(null);
+      await load();
+    } catch (err) {
+      setFlash({ kind: 'error', text: err instanceof ApiError ? err.message : 'No se pudo guardar el pedido' });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeOrder(o: OrderRow['order']) {
+    if (!confirm(`¿Eliminar el pedido #${o.number} de ${o.customerName}? Esta acción no se puede deshacer.`)) return;
+    setBusyId(o.id);
+    setFlash(null);
+    try {
+      await api(`/api/orders/${o.id}`, { method: 'DELETE' });
+      setFlash({ kind: 'ok', text: `Pedido #${o.number} eliminado.` });
+      await load();
+    } catch (err) {
+      setFlash({ kind: 'error', text: err instanceof ApiError ? err.message : 'No se pudo eliminar el pedido' });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function editOrder({ order: o, contact: c }: OrderRow) {
+    setDraft({
+      id: o.id,
+      waId: `+${c.waId}`,
+      customerName: o.customerName,
+      productId: products.find((p) => p.name === o.productName)?.id ?? '',
+      quantity: String(o.quantity),
+      province: o.province ?? '',
+      city: o.city,
+      address: o.address,
+      notes: o.notes ?? '',
+    });
+    setFlash(null);
+  }
 
   async function setStatus(id: string, status: OrderStatus) {
     setFlash(null);
@@ -122,6 +204,11 @@ export default function OrdersPage() {
             </p>
           </div>
           <div className="flex gap-1 text-xs">
+            {isAdmin && (
+              <button onClick={() => { setDraft(draft ? null : emptyDraft); setFlash(null); }} className="rounded-full bg-emerald-600 px-3 py-1 text-white hover:bg-emerald-700">
+                {draft ? 'Cerrar formulario' : '+ Nuevo pedido'}
+              </button>
+            )}
             <button onClick={() => setFilter('pending')} className={`rounded-full px-3 py-1 ${filter === 'pending' ? 'bg-amber-500 text-white' : 'bg-slate-100'}`}>
               Por aprobar ({pending})
             </button>
@@ -131,6 +218,61 @@ export default function OrdersPage() {
           </div>
         </div>
         {flash && <p className={`rounded-md px-3 py-2 text-sm ${flash.kind === 'ok' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>{flash.text}</p>}
+
+        {draft && isAdmin && (
+          <form onSubmit={saveDraft} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-3">
+            <h2 className="text-sm font-semibold sm:col-span-2 lg:col-span-3">{draft.id ? `Editar pedido #${rows.find((r) => r.order.id === draft.id)?.order.number ?? ''}` : 'Nuevo pedido manual'}</h2>
+            {!draft.id && (
+              <label className="text-sm">
+                <span className="font-medium">WhatsApp del cliente</span>
+                <input required value={draft.waId} onChange={(e) => setDraft({ ...draft, waId: e.target.value })} placeholder="0999 999 999" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+              </label>
+            )}
+            <label className="text-sm">
+              <span className="font-medium">Nombre del cliente</span>
+              <input required minLength={2} value={draft.customerName} onChange={(e) => setDraft({ ...draft, customerName: e.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm">
+              <span className="font-medium">Producto</span>
+              <select required value={draft.productId} onChange={(e) => setDraft({ ...draft, productId: e.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+                <option value="">Elige un producto…</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · ${p.price.toFixed(2)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-sm">
+              <span className="font-medium">Cantidad</span>
+              <input required type="number" min={1} max={999} value={draft.quantity} onChange={(e) => setDraft({ ...draft, quantity: e.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm">
+              <span className="font-medium">Provincia</span>
+              <input value={draft.province} onChange={(e) => setDraft({ ...draft, province: e.target.value })} placeholder="Guayas" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm">
+              <span className="font-medium">Ciudad</span>
+              <input required minLength={2} value={draft.city} onChange={(e) => setDraft({ ...draft, city: e.target.value })} placeholder="Guayaquil" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm sm:col-span-2">
+              <span className="font-medium">Dirección de entrega</span>
+              <input required minLength={4} value={draft.address} onChange={(e) => setDraft({ ...draft, address: e.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm">
+              <span className="font-medium">Notas (opcional)</span>
+              <input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+            </label>
+            <div className="flex items-end justify-end gap-2 sm:col-span-2 lg:col-span-3">
+              <button type="button" onClick={() => setDraft(null)} className="rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50">
+                Cancelar
+              </button>
+              <button type="submit" disabled={busyId !== null} className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+                {busyId ? 'Guardando…' : draft.id ? 'Guardar cambios' : 'Crear pedido'}
+              </button>
+            </div>
+          </form>
+        )}
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full min-w-[900px] text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
@@ -220,6 +362,15 @@ export default function OrdersPage() {
                         >
                           ❌ Rechazar
                         </button>
+                        {isAdmin && (
+                          <button
+                            disabled={busyId === o.id}
+                            onClick={() => editOrder({ order: o, contact: c })}
+                            className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            ✏️ Editar
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <select
@@ -257,6 +408,15 @@ export default function OrdersPage() {
                         className="rounded-md border border-sky-300 px-2 py-0.5 text-[11px] text-sky-800 hover:bg-sky-50 disabled:opacity-50"
                       >
                         {o.dropiStatus === 'unknown' ? 'Reintentar (revisa Dropi antes)' : 'Enviar a Dropi'}
+                      </button>
+                    )}
+                    {isAdmin && !o.dropiOrderId && (
+                      <button
+                        disabled={busyId === o.id}
+                        onClick={() => void removeOrder(o)}
+                        className="rounded-md border border-red-200 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        🗑 Eliminar
                       </button>
                     )}
                   </td>
