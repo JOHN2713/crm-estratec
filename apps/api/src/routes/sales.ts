@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   AI_BOT_SETTINGS_KEY,
   APPROVAL_TEMPLATE,
+  HANDOFF_TEMPLATE,
   campaignStats,
   createDropiHook,
   createDropiMcp,
@@ -108,6 +109,31 @@ export async function salesRoutes(app: FastifyInstance, deps: AppDeps) {
           status: created.status ?? 'PENDING',
           category: created.category ?? APPROVAL_TEMPLATE.category,
           components: buildTemplateCreateRequest(APPROVAL_TEMPLATE).components as unknown[],
+        },
+      ]);
+      return reply.code(201).send({ status: created.status });
+    } catch (err) {
+      if (err instanceof WhatsAppApiError) {
+        return reply.code(502).send({ error: 'meta_error', message: `Meta respondió: ${err.title}` });
+      }
+      throw err;
+    }
+  });
+
+  /** Submits the "new chat assigned" template to Meta (used when an agent's 24h window is closed). */
+  app.post('/api/admin/ai-bot/handoff-template', async (req, reply) => {
+    if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    if (!whatsapp) return reply.code(503).send({ error: 'whatsapp_not_configured', message: 'WhatsApp no está configurado' });
+    try {
+      const created = await whatsapp.createTemplate(HANDOFF_TEMPLATE);
+      await upsertTemplates(db, [
+        {
+          id: created.id,
+          name: HANDOFF_TEMPLATE.name,
+          language: HANDOFF_TEMPLATE.language,
+          status: created.status ?? 'PENDING',
+          category: created.category ?? HANDOFF_TEMPLATE.category,
+          components: buildTemplateCreateRequest(HANDOFF_TEMPLATE).components as unknown[],
         },
       ]);
       return reply.code(201).send({ status: created.status });

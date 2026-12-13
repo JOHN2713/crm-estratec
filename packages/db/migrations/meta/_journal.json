@@ -50,6 +50,13 @@
       "when": 1796826427703,
       "tag": "0006_outgoing_bishop",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797136416427,
+      "tag": "0007_mighty_cardiac",
+      "breakpoints": true
     }
   ]
 }

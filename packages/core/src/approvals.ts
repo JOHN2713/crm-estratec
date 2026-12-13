@@ -78,7 +78,7 @@ function shippingLines(order: Order): string {
 }
 
 /** Non-closed conversation of a contact, opening one if needed (keeps the 24h window). */
-async function conversationFor(db: Db, contactId: string) {
+export async function conversationFor(db: Db, contactId: string) {
   const [open] = await db
     .select()
     .from(conversations)
@@ -99,7 +99,7 @@ async function conversationFor(db: Db, contactId: string) {
 }
 
 /** Sends a system message in a conversation and queues it. Returns false if it could not be sent. */
-async function sendSystem(deps: ApprovalDeps, conversationId: string, content: OutgoingContent, displayBody?: string) {
+export async function sendSystem(deps: ApprovalDeps, conversationId: string, content: OutgoingContent, displayBody?: string) {
   try {
     const { message } = await createOutboundMessage(deps.db, { conversationId, content, displayBody, sender: { type: 'system' } });
     await deps.enqueueOutgoing(message.id);

@@ -1,3 +1,4 @@
+export * from './agent-alerts';
 export * from './approvals';
 export * from './assignment';
 export * from './bot/ai-sales-bot';

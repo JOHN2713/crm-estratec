@@ -268,6 +268,7 @@ export interface AdminUser {
   openChats: number;
   whatsappPhone: string | null;
   notifyOrders: boolean;
+  notifyHandoffs: boolean;
 }
 
 export interface AiBotConfig {

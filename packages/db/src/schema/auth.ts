@@ -17,6 +17,8 @@ export const users = pgTable('users', {
   whatsappPhone: text(),
   /** receives "new order to approve" WhatsApp notifications */
   notifyOrders: boolean().notNull().default(true),
+  /** receives "new chat assigned to you" WhatsApp notifications */
+  notifyHandoffs: boolean().notNull().default(true),
   ...timestamps,
 });
 

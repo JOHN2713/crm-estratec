@@ -60,6 +60,7 @@ export async function adminRoutes(app: FastifyInstance, deps: AppDeps) {
         maxOpenChats: users.maxOpenChats,
         whatsappPhone: users.whatsappPhone,
         notifyOrders: users.notifyOrders,
+        notifyHandoffs: users.notifyHandoffs,
         openChats: sql<number>`(select count(*)::int from conversations c where c.assigned_to = ${users.id} and c.status in ('open','pending'))`,
         createdAt: users.createdAt,
       })
@@ -103,6 +104,7 @@ export async function adminRoutes(app: FastifyInstance, deps: AppDeps) {
         maxOpenChats: z.coerce.number().int().min(1).max(200).optional(),
         whatsappPhone: z.string().max(30).nullish(),
         notifyOrders: z.boolean().optional(),
+        notifyHandoffs: z.boolean().optional(),
       })
       .parse(req.body);
     if (id === req.user!.id && (body.isActive === false || body.role === 'agent')) {

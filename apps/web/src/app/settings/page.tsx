@@ -174,6 +174,10 @@ function Agents() {
                       <input type="checkbox" checked={u.notifyOrders} onChange={(e) => void update(u.id, { notifyOrders: e.target.checked })} />
                       Recibe pedidos por aprobar
                     </label>
+                    <label className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-600">
+                      <input type="checkbox" checked={u.notifyHandoffs} onChange={(e) => void update(u.id, { notifyHandoffs: e.target.checked })} />
+                      Recibe aviso de chats asignados
+                    </label>
                   </td>
                   <td className="space-x-1 whitespace-nowrap px-3 py-2 text-right">
                     <button onClick={() => void resetPassword(u)} className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:bg-slate-50">
@@ -260,6 +264,18 @@ function AiBot() {
     }
   }
 
+  async function createHandoffTemplate() {
+    setBusy(true);
+    try {
+      await api('/api/admin/ai-bot/handoff-template', { method: 'POST' });
+      flash.show('ok', 'Plantilla "nueva_conversacion_asesor" enviada a revisión de Meta. Revisa su estado en Plantillas.');
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo crear la plantilla');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <form onSubmit={save} className="space-y-4">
       {flash.node}
@@ -323,6 +339,16 @@ function AiBot() {
         </p>
         <button type="button" onClick={() => void createTemplate()} disabled={busy} className="rounded-md border border-slate-200 px-3 py-2 hover:bg-slate-50 disabled:opacity-50">
           {busy ? 'Enviando…' : 'Crear plantilla de aprobación en Meta'}
+        </button>
+      </div>
+
+      <div className={`${card} space-y-2 text-sm`}>
+        <p className="font-medium">Aviso de chats asignados a los asesores</p>
+        <p className="text-slate-600">
+          Cuando un cliente pide hablar con un asesor (o te asignan un chat), el asesor recibe un WhatsApp con el nombre del cliente y el motivo. Si el asesor no le escribió al número del negocio en las últimas 24 h, WhatsApp exige una plantilla aprobada:
+        </p>
+        <button type="button" onClick={() => void createHandoffTemplate()} disabled={busy} className="rounded-md border border-slate-200 px-3 py-2 hover:bg-slate-50 disabled:opacity-50">
+          {busy ? 'Enviando…' : 'Crear plantilla de chat asignado en Meta'}
         </button>
       </div>
 

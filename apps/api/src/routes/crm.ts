@@ -1,9 +1,9 @@
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { drainQueue } from '@crm/core';
+import { drainQueue, notifyAssignedAgent, type AgentAlertDeps } from '@crm/core';
 import { activityLog, contacts, conversations, orders, products, users } from '@crm/db';
-import { SOCKET_EVENTS } from '@crm/shared';
+import { OUTGOING_JOB_OPTIONS, SOCKET_EVENTS } from '@crm/shared';
 import { getSessionUser } from '../auth';
 import type { AppDeps } from '../app';
 
@@ -26,6 +26,16 @@ const ProductBody = z.object({
 /** Conversation actions, agent presence, products and orders. Requires a session. */
 export async function crmRoutes(app: FastifyInstance, deps: AppDeps) {
   const { db, auth, publisher, storage } = deps;
+
+  // WhatsApp heads-up to agents when a chat lands on them (best-effort)
+  const agentAlerts: AgentAlertDeps = {
+    db,
+    publisher,
+    enqueueOutgoing: (messageId) => deps.outgoingQueue.add('send', { messageId }, { ...OUTGOING_JOB_OPTIONS, jobId: messageId }),
+    webUrl: deps.env.WEB_URL,
+  };
+  const alertAgent = (conversationId: string, userId: string) =>
+    notifyAssignedAgent(agentAlerts, conversationId, userId).catch((err) => app.log.warn({ err }, 'agent WhatsApp alert failed'));
 
   app.addHook('preHandler', async (req, reply) => {
     const user = await getSessionUser(auth, req.headers);
@@ -56,6 +66,7 @@ export async function crmRoutes(app: FastifyInstance, deps: AppDeps) {
       assigned = await drainQueue(db);
       for (const a of assigned) {
         await publisher.emit(SOCKET_EVENTS.conversationAssigned, a, { userId: a.userId });
+        await alertAgent(a.conversationId, a.userId);
       }
       if (assigned.length) await publisher.emit(SOCKET_EVENTS.conversationUpdated, { reason: 'queue_drained' });
     }
@@ -126,6 +137,7 @@ export async function crmRoutes(app: FastifyInstance, deps: AppDeps) {
     if (!c) return reply.code(404).send({ error: 'not found' });
     await log(id, 'conversation.assigned', req.user!.id, { strategy: 'manual', userId, userName: target.name });
     await publisher.emit(SOCKET_EVENTS.conversationAssigned, { conversationId: id, userId }, { userId });
+    await alertAgent(id, userId);
     await emitConversation(c);
     return c;
   });

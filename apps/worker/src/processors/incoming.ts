@@ -8,6 +8,7 @@ import {
   attributeCampaign,
   handleApprovalReply,
   handoffConversation,
+  notifyAssignedAgent,
   processInboundMessage,
   runBot,
   type ApprovalDeps,
@@ -119,7 +120,16 @@ export function createIncomingProcessor(deps: IncomingDeps) {
           } catch (err) {
             // A bot failure must not lose the customer: hand the chat to a human.
             log.error({ err, conversationId: conversation.id }, 'bot failed, handing off');
-            await handoffConversation(db, conversation.id, 'Error interno del bot').catch(() => {});
+            const { assignedTo } = await handoffConversation(db, conversation.id, 'Error interno del bot').catch(() => ({
+              assignedTo: null,
+            }));
+            if (assignedTo && bot) {
+              await notifyAssignedAgent(
+                { db, publisher, enqueueOutgoing: bot.enqueueOutgoing, webUrl: bot.webUrl },
+                conversation.id,
+                assignedTo,
+              ).catch((e: unknown) => log.warn({ e }, 'agent WhatsApp alert failed'));
+            }
           }
         }
         // bot inactive: unread_count was incremented and the assigned agent got conversation:updated

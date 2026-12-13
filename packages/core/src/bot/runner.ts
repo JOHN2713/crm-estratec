@@ -4,6 +4,7 @@ import { SOCKET_EVENTS, type Publisher } from '@crm/shared';
 import { handoffConversation } from '../assignment';
 import { attributeCampaign } from '../campaigns';
 import { activeProducts, advanceStage, createOrder } from '../commerce';
+import { notifyAssignedAgent } from '../agent-alerts';
 import { isWithinBusinessHours, type BusinessHours } from '../hours';
 import { createOutboundMessage } from '../outbound';
 import { loadAiBotSettings, shouldUseAi } from './ai-settings';
@@ -24,6 +25,10 @@ export interface BotRunnerDeps {
   onOrderCreated?: (orderId: string) => Promise<unknown>;
   /** reports AI failures that were absorbed by the rule-based fallback */
   onAiError?: (err: unknown) => void;
+  /** reports failures of the agent WhatsApp heads-up (best-effort notification) */
+  onNotifyError?: (err: unknown) => void;
+  /** public web URL: included as a deep link in agent notifications */
+  webUrl?: string;
   now?: () => Date;
 }
 
@@ -187,6 +192,15 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
       await send({ kind: 'text', body: inHours ? BUSY_MESSAGE : (cfg.outOfHoursMessage ?? BUSY_MESSAGE) });
     } else {
       await publisher.emit(SOCKET_EVENTS.conversationAssigned, { conversationId: conversation.id, userId: assignedTo }, { userId: assignedTo });
+      try {
+        await notifyAssignedAgent(
+          { db, publisher, enqueueOutgoing: deps.enqueueOutgoing, webUrl: deps.webUrl },
+          conversation.id,
+          assignedTo,
+        );
+      } catch (err) {
+        deps.onNotifyError?.(err);
+      }
     }
   } else if (result.state !== undefined) {
     await db.update(conversations).set({ botState: result.state }).where(eq(conversations.id, conversation.id));

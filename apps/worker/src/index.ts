@@ -102,6 +102,8 @@ const workers = [
               log.info({ orderId, ...r }, 'order approval requested');
             },
             onAiError: (err) => log.warn({ err: err instanceof Error ? err.message : err }, 'AI bot failed, rule-based fallback used'),
+            onNotifyError: (err) => log.warn({ err: err instanceof Error ? err.message : err }, 'agent WhatsApp alert failed'),
+            webUrl: env.WEB_URL,
           }
         : null,
       approvals: whatsapp ? approvals : null,
