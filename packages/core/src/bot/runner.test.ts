@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { contacts, conversations, createDb, messages, orders, pipelineStages, products, users } from '@crm/db';
+import { activityLog, contacts, conversations, createDb, messages, orders, pipelineStages, products, settings, users } from '@crm/db';
 import { resetDb } from '@crm/db/test';
 import { parseWebhook, type InboundMessage } from '@crm/whatsapp';
 import { processInboundMessage } from '../inbound';
 import { RuleBasedBot } from './rule-based';
-import { runBot } from './runner';
+import { RETURNED_TO_BOT_MARKER, runBot } from './runner';
+import type { BotContext, BotResult } from './types';
 
 const { db, sql } = createDb();
 afterAll(() => sql.end());
@@ -98,5 +99,46 @@ describe('runBot (integration)', () => {
     const after = await say({ body: 'hola?' });
     expect(after.action).toBe('noop'); // bot no longer answers
     expect(enqueueOutgoing).not.toHaveBeenCalled();
+  });
+
+  it('after an agent returns the chat, the AI sees a marker and is told the old handoff request was handled', async () => {
+    const seen: BotContext[] = [];
+    const ai = {
+      handle: async (ctx: BotContext): Promise<BotResult> => {
+        seen.push(ctx);
+        return /asesor/.test(ctx.message.text ?? '')
+          ? { action: 'handoff', reason: 'Pidió un asesor', messages: [{ kind: 'text', body: 'Te paso con un asesor' }] }
+          : { action: 'reply', messages: [{ kind: 'text', body: 'Claro, cuesta $29.99' }] };
+      },
+    };
+    await db
+      .insert(settings)
+      .values({ key: 'ai_bot', value: { mode: 'on', testNumbers: [], businessInfo: '' } })
+      .onConflictDoUpdate({ target: settings.key, set: { value: { mode: 'on', testNumbers: [], businessInfo: '' } } });
+    const aiDeps = { ...deps, engines: { rules: new RuleBasedBot(), ai } };
+    const sayAi = async (body: string) => {
+      n += 1;
+      const r = await processInboundMessage(db, { ...base, wamid: `wamid.RUNAI${n}_${Date.now()}`, timestamp: new Date(), body });
+      if (r.duplicate) throw new Error();
+      return runBot(aiDeps, { conversationId: r.conversation.id, contactId: r.contact.id, type: 'text', body, payload: null });
+    };
+
+    expect((await sayAi('quiero hablar con un asesor')).action).toBe('handoff');
+    expect(seen[0]!.returnedByAgent).toBe(false);
+
+    // agent gives the chat back (same as POST /api/conversations/:id/return-to-bot)
+    const [conv] = await db.select().from(conversations);
+    await db.update(conversations).set({ botActive: true, status: 'bot', assignedTo: null }).where(eq(conversations.id, conv!.id));
+    await db.insert(activityLog).values({ entityType: 'conversation', entityId: conv!.id, action: 'conversation.returned_to_bot', actorType: 'user' });
+    await new Promise((r) => setTimeout(r, 5));
+
+    expect((await sayAi('cuánto cuesta el reloj?')).action).toBe('reply');
+    const ctx = seen[1]!;
+    expect(ctx.returnedByAgent).toBe(true);
+    const texts = ctx.history!.map((t) => t.text);
+    const marker = texts.indexOf(RETURNED_TO_BOT_MARKER);
+    expect(marker).toBeGreaterThan(texts.indexOf('quiero hablar con un asesor'));
+    expect(marker).toBe(texts.length - 2); // right before the new customer message
+    expect(texts.at(-1)).toBe('cuánto cuesta el reloj?');
   });
 });

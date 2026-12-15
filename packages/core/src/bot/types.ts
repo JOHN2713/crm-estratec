@@ -60,6 +60,8 @@ export interface BotContext {
   campaign?: BotCampaign | null;
   /** free-text business facts for the AI (shipping times, policies…) */
   businessInfo?: string | null;
+  /** an agent handled the chat and gave it back to the bot (history carries a marker at that point) */
+  returnedByAgent?: boolean;
 }
 
 export interface ChatTurn {

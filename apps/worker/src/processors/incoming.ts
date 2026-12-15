@@ -14,6 +14,7 @@ import {
   recognizeStaffByPhone,
   runBot,
   sendSystem,
+  staffStatusReply,
   type ApprovalDeps,
   type BotRunnerDeps,
 } from '@crm/core';
@@ -109,7 +110,8 @@ export function createIncomingProcessor(deps: IncomingDeps) {
 
         // Staff: no sales bot, no campaign attribution. Coming online drains the queue.
         if (staff) {
-          if (staff.wasOffline && bot) {
+          if (bot) {
+            // Any message from an agent is a good moment to hand out chats waiting in the queue.
             const drained = await drainQueue(db).catch(() => []);
             for (const a of drained) {
               await publisher.emit(SOCKET_EVENTS.conversationAssigned, a, { userId: a.userId });
@@ -117,17 +119,15 @@ export function createIncomingProcessor(deps: IncomingDeps) {
                 (e: unknown) => log.warn({ e }, 'agent WhatsApp alert failed'),
               );
             }
-            await sendSystem(
-              { db, publisher, enqueueOutgoing: bot.enqueueOutgoing },
-              conversation.id,
-              {
-                kind: 'text',
-                body: drained.length
-                  ? `✅ Hola ${staff.name}, ya estás *en línea*. Te asigné ${drained.length} chat${drained.length === 1 ? '' : 's'} que estaba${drained.length === 1 ? '' : 'n'} en la fila.`
-                  : `✅ Hola ${staff.name}, ya estás *en línea*. Cuando un cliente pida un asesor te aviso por aquí.`,
-              },
-            );
-            log.info({ userId: staff.id, drained: drained.length }, 'agent came online via WhatsApp');
+            const mine = drained.filter((a) => a.userId === staff.id).length;
+            const body = staff.wasOffline
+              ? mine
+                ? `✅ Hola ${staff.name}, ya estás *en línea*. Te asigné ${mine} chat${mine === 1 ? '' : 's'} que estaba${mine === 1 ? '' : 'n'} en la fila.`
+                : `✅ Hola ${staff.name}, ya estás *en línea*. Cuando un cliente pida un asesor te aviso por aquí.`
+              : // already online: answer "¿hay clientes para mí?" with their status (rate-limited)
+                await staffStatusReply(db, staff, conversation.id, { webUrl: bot.webUrl });
+            if (body) await sendSystem({ db, publisher, enqueueOutgoing: bot.enqueueOutgoing }, conversation.id, { kind: 'text', body });
+            log.info({ userId: staff.id, drained: drained.length, wasOffline: staff.wasOffline, replied: !!body }, 'agent message');
           }
           continue;
         }

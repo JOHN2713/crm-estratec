@@ -78,17 +78,49 @@ function messageAsText(m: { type: string; body: string | null; payload: unknown;
   return m.body ?? '';
 }
 
-async function loadHistory(db: Db, conversationId: string): Promise<ChatTurn[]> {
-  const rows = await db
-    .select({ direction: messages.direction, type: messages.type, body: messages.body, payload: messages.payload })
-    .from(messages)
-    .where(and(eq(messages.conversationId, conversationId), ne(messages.status, 'failed'), ne(messages.type, 'reaction')))
-    .orderBy(desc(messages.createdAt))
-    .limit(40);
-  return rows
-    .reverse()
-    .map((m) => ({ role: m.direction === 'inbound' ? ('customer' as const) : ('business' as const), text: messageAsText(m) }))
-    .filter((t) => t.text.trim());
+/** Marker placed in the AI transcript where an agent gave the chat back to the bot. */
+export const RETURNED_TO_BOT_MARKER =
+  '[Aviso interno: un asesor ya atendió esta conversación y se la devolvió al asistente virtual]';
+
+async function loadHistory(db: Db, conversationId: string): Promise<{ history: ChatTurn[]; returnedByAgent: boolean }> {
+  const [rows, [returned]] = await Promise.all([
+    db
+      .select({
+        direction: messages.direction,
+        type: messages.type,
+        body: messages.body,
+        payload: messages.payload,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversationId), ne(messages.status, 'failed'), ne(messages.type, 'reaction')))
+      .orderBy(desc(messages.createdAt))
+      .limit(40),
+    db
+      .select({ at: activityLog.createdAt })
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.entityType, 'conversation'),
+          eq(activityLog.entityId, conversationId),
+          eq(activityLog.action, 'conversation.returned_to_bot'),
+        ),
+      )
+      .orderBy(desc(activityLog.createdAt))
+      .limit(1),
+  ]);
+  const history: ChatTurn[] = [];
+  let markerPlaced = false;
+  for (const m of rows.reverse()) {
+    // Without this marker the AI re-reads an old "quiero un asesor" and hands off again.
+    if (returned && !markerPlaced && m.createdAt > returned.at) {
+      history.push({ role: 'business', text: RETURNED_TO_BOT_MARKER });
+      markerPlaced = true;
+    }
+    const text = messageAsText(m);
+    if (text.trim()) history.push({ role: m.direction === 'inbound' ? 'customer' : 'business', text });
+  }
+  return { history, returnedByAgent: markerPlaced };
 }
 
 /**
@@ -127,11 +159,11 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
   let result: BotResult;
   if (useAi) {
     try {
-      const [history, campaign] = await Promise.all([
+      const [{ history, returnedByAgent }, campaign] = await Promise.all([
         loadHistory(db, conversation.id),
         attributeCampaign(db, contact.id, { text: null, referral: null }),
       ]);
-      result = await ai!.handle({ ...ctx, state: null, history, campaign, businessInfo: aiCfg.businessInfo });
+      result = await ai!.handle({ ...ctx, state: null, history, returnedByAgent, campaign, businessInfo: aiCfg.businessInfo });
       engine = 'ai';
     } catch (err) {
       // quota exhausted, provider down…: the customer still gets an answer

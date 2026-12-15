@@ -164,6 +164,11 @@ describe('prompt and history', () => {
     expect(p).toContain('PAGO CONTRA ENTREGA');
   });
 
+  it('tells the AI not to hand off again for requests made before an agent returned the chat', () => {
+    expect(buildSystemPrompt(ctx({}))).not.toContain('Aviso interno');
+    expect(buildSystemPrompt(ctx({ returnedByAgent: true }))).toContain('ya fue atendido: no lo transfieras por eso');
+  });
+
   it('merges consecutive turns, starts with the customer and ends with the customer', () => {
     const turns = toLlmHistory(
       ctx({
