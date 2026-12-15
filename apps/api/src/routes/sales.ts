@@ -3,6 +3,14 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   AI_BOT_SETTINGS_KEY,
+  AI_PROVIDERS,
+  LlmHttpError,
+  SUGGESTED_MODELS,
+  aiProviderStatus,
+  deleteAiProvider,
+  listProviderModels,
+  resolveAiProvider,
+  saveAiProvider,
   APPROVAL_TEMPLATE,
   HANDOFF_TEMPLATE,
   campaignStats,
@@ -16,7 +24,7 @@ import {
   upsertTemplates,
   type ApprovalDeps,
 } from '@crm/core';
-import { campaigns, products, settings } from '@crm/db';
+import { activityLog, campaigns, products, settings } from '@crm/db';
 import { OUTGOING_JOB_OPTIONS } from '@crm/shared';
 import { buildTemplateCreateRequest, WhatsAppApiError } from '@crm/whatsapp';
 import { getSessionUser } from '../auth';
@@ -63,12 +71,88 @@ export async function salesRoutes(app: FastifyInstance, deps: AppDeps) {
 
   // ---------------- AI bot settings ----------------
 
+  const aiEnv = { geminiApiKey: env.GEMINI_API_KEY, geminiModel: env.GEMINI_MODEL, geminiFallbackModel: env.GEMINI_FALLBACK_MODEL };
+  const ProviderId = z.enum(AI_PROVIDERS);
+  /** Provider errors shown to the admin, without ever echoing the key. */
+  const providerError = (err: unknown) => {
+    if (err instanceof LlmHttpError && (err.status === 401 || err.status === 403)) return 'La API key no es válida o no tiene permisos.';
+    if (err instanceof LlmHttpError && err.status === 400) return `El proveedor rechazó la clave: ${err.message}`;
+    return `No se pudo contactar al proveedor: ${err instanceof Error ? err.message : 'error'}`;
+  };
+
+  /** Ajustes → Integraciones: which LLM the sales agent uses (key stored encrypted, never returned). */
+  app.get('/api/admin/integrations/ai', async (req, reply) => {
+    if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    return { status: await aiProviderStatus(db, env.BETTER_AUTH_SECRET, aiEnv), suggested: SUGGESTED_MODELS };
+  });
+
+  /** Checks a key (the typed one, or the saved one when omitted) and returns its models. */
+  app.post('/api/admin/integrations/ai/test', async (req, reply) => {
+    if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    const parsed = z.object({ provider: ProviderId, apiKey: z.string().trim().min(10).max(400).optional() }).safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_body', message: 'Elige un proveedor y pega la API key' });
+    let apiKey = parsed.data.apiKey;
+    if (!apiKey) {
+      const cfg = await resolveAiProvider(db, env.BETTER_AUTH_SECRET, aiEnv);
+      if (!cfg || cfg.provider !== parsed.data.provider) return reply.code(400).send({ error: 'missing_key', message: 'Pega la API key para probarla' });
+      apiKey = cfg.apiKey;
+    }
+    try {
+      const models = await listProviderModels(parsed.data.provider, apiKey);
+      if (!models.length) return reply.code(422).send({ error: 'no_models', message: 'La clave funciona pero no tiene modelos de chat disponibles' });
+      return { ok: true, models };
+    } catch (err) {
+      req.log.warn({ provider: parsed.data.provider, status: err instanceof LlmHttpError ? err.status : undefined }, 'ai provider key test failed');
+      return reply.code(422).send({ error: 'invalid_key', message: providerError(err) });
+    }
+  });
+
+  app.put('/api/admin/integrations/ai', async (req, reply) => {
+    if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    const parsed = z
+      .object({ provider: ProviderId, model: z.string().trim().min(2).max(120), apiKey: z.string().trim().min(10).max(400).optional() })
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_body', message: 'Datos inválidos' });
+    const { provider, model, apiKey } = parsed.data;
+    // a new key is validated before it replaces the working one
+    if (apiKey) {
+      try {
+        await listProviderModels(provider, apiKey);
+      } catch (err) {
+        return reply.code(422).send({ error: 'invalid_key', message: providerError(err) });
+      }
+    }
+    try {
+      const status = await saveAiProvider(db, env.BETTER_AUTH_SECRET, { provider, model, apiKey });
+      await db.insert(activityLog).values({
+        entityType: 'settings',
+        entityId: req.user!.id,
+        action: 'integrations.ai_updated',
+        actorType: 'user',
+        actorId: req.user!.id,
+        data: { provider, model, keyChanged: !!apiKey },
+      });
+      return { status };
+    } catch (err) {
+      return reply.code(400).send({ error: 'missing_key', message: err instanceof Error ? err.message : 'No se pudo guardar' });
+    }
+  });
+
+  /** Removes the panel config: falls back to GEMINI_API_KEY from the environment, if any. */
+  app.delete('/api/admin/integrations/ai', async (req, reply) => {
+    if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    await deleteAiProvider(db);
+    return { status: await aiProviderStatus(db, env.BETTER_AUTH_SECRET, aiEnv) };
+  });
+
   app.get('/api/admin/ai-bot', async (req, reply) => {
     if (!adminOnly(req.user!.role)) return reply.code(403).send({ error: 'forbidden' });
+    const provider = await aiProviderStatus(db, env.BETTER_AUTH_SECRET, aiEnv);
     return {
       settings: await loadAiBotSettings(db),
-      configured: !!env.GEMINI_API_KEY,
-      model: env.GEMINI_MODEL,
+      configured: provider.source !== 'none',
+      model: provider.model ?? '',
+      provider: provider.provider,
       dropiConfigured: !!env.DROPI_INTEGRATION_KEY,
     };
   });

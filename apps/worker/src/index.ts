@@ -3,13 +3,13 @@ import { lt } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
 import {
-  AiSalesBot,
+  ConfigurableAiEngine,
+  resolveAiProvider,
   buyerInsight,
   createDropiHook,
   createDropiMcp,
   quoteOrderShipping,
   syncDropiStatuses,
-  GeminiClient,
   LocalStorageDriver,
   notifyApprovers,
   RuleBasedBot,
@@ -76,10 +76,16 @@ const approvals: ApprovalDeps = {
 };
 
 // The AI agent only answers who the "ai_bot" setting allows (test numbers / everyone).
-const aiEngine = env.GEMINI_API_KEY
-  ? new AiSalesBot(new GeminiClient(env.GEMINI_API_KEY, env.GEMINI_MODEL, { fallbackModel: env.GEMINI_FALLBACK_MODEL }))
-  : null;
-log.info({ ai: aiEngine ? env.GEMINI_MODEL : 'disabled (no GEMINI_API_KEY)' }, 'bot engines');
+// Provider, model and key come from Ajustes → Integraciones (encrypted in the DB), read at message
+// time; GEMINI_API_KEY in the environment is the fallback while nothing is saved there.
+const aiEngine = new ConfigurableAiEngine(() =>
+  resolveAiProvider(db, env.BETTER_AUTH_SECRET, {
+    geminiApiKey: env.GEMINI_API_KEY,
+    geminiModel: env.GEMINI_MODEL,
+    geminiFallbackModel: env.GEMINI_FALLBACK_MODEL,
+  }),
+);
+log.info({ ai: (await aiEngine.describe()) ?? 'disabled (configure it in Ajustes → Integraciones)' }, 'bot engines');
 
 const workers = [
   new Worker(

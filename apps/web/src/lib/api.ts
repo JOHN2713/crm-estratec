@@ -275,7 +275,24 @@ export interface AiBotConfig {
   settings: { mode: 'off' | 'test' | 'on'; testNumbers: string[]; businessInfo: string };
   configured: boolean;
   model: string;
+  provider: AiProviderId | null;
   dropiConfigured: boolean;
+}
+
+export type AiProviderId = 'gemini' | 'openai' | 'anthropic';
+
+export interface AiProviderStatus {
+  /** panel: saved in Ajustes → Integraciones · env: GEMINI_API_KEY of the server · none */
+  source: 'panel' | 'env' | 'none';
+  provider: AiProviderId | null;
+  model: string | null;
+  keyHint: string | null;
+  updatedAt: string | null;
+}
+
+export interface AiIntegration {
+  status: AiProviderStatus;
+  suggested: Record<AiProviderId, string[]>;
 }
 
 export interface Campaign {

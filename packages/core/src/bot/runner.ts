@@ -15,8 +15,8 @@ export interface BotRunnerDeps {
   engines: {
     /** always available */
     rules: BotEngine;
-    /** null when no LLM is configured */
-    ai: BotEngine | null;
+    /** null when no LLM is configured; `available()` lets it decide per message (key set in the panel) */
+    ai: (BotEngine & { available?: () => Promise<boolean> }) | null;
   };
   publisher: Publisher;
   /** puts a pending outbound message in the `outgoing` queue */
@@ -109,7 +109,8 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
 
   const [products, cfg, aiCfg] = await Promise.all([activeProducts(db), loadSettings(db), loadAiBotSettings(db)]);
   const payload = (inbound.payload ?? {}) as { replyId?: string | null };
-  const useAi = !!deps.engines.ai && shouldUseAi(aiCfg, contact.waId);
+  const ai = deps.engines.ai;
+  const useAi = !!ai && shouldUseAi(aiCfg, contact.waId) && (ai.available ? await ai.available() : true);
 
   const ctx: BotContext = {
     conversationId: conversation.id,
@@ -130,7 +131,7 @@ export async function runBot(deps: BotRunnerDeps, inbound: InboundForBot): Promi
         loadHistory(db, conversation.id),
         attributeCampaign(db, contact.id, { text: null, referral: null }),
       ]);
-      result = await deps.engines.ai!.handle({ ...ctx, state: null, history, campaign, businessInfo: aiCfg.businessInfo });
+      result = await ai!.handle({ ...ctx, state: null, history, campaign, businessInfo: aiCfg.businessInfo });
       engine = 'ai';
     } catch (err) {
       // quota exhausted, provider down…: the customer still gets an answer

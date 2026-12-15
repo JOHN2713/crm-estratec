@@ -6,6 +6,9 @@ import {
   ApiError,
   type AdminUser,
   type AiBotConfig,
+  type AiIntegration,
+  type AiProviderId,
+  type AiProviderStatus,
   type BusinessSettings,
   type QuickReply,
   type Weekday,
@@ -18,6 +21,7 @@ import { AppHeader, useRequireSession } from '@/components/AppHeader';
 const TABS = [
   { id: 'agents', label: 'Asesores' },
   { id: 'ai', label: 'Bot IA' },
+  { id: 'integrations', label: 'Integraciones' },
   { id: 'dropi', label: 'Dropi' },
   { id: 'hours', label: 'Horario y mensajes' },
   { id: 'quick', label: 'Respuestas rápidas' },
@@ -210,12 +214,12 @@ const MODES = [
   {
     id: 'test',
     label: 'Prueba',
-    help: 'El agente de IA atiende solo a los números de prueba. Úsalo mientras Gemini esté en el plan gratuito: Google puede usar esas conversaciones para entrenar.',
+    help: 'El agente de IA atiende solo a los números de prueba. Úsalo mientras pruebas o si usas un plan gratuito (p. ej. Gemini gratis: Google puede usar esas conversaciones para entrenar).',
   },
   {
     id: 'on',
     label: 'Activo para todos',
-    help: 'El agente de IA atiende a todos los clientes. Actívalo solo con un plan de pago (facturación activada en Google), que no usa tus datos para entrenar.',
+    help: 'El agente de IA atiende a todos los clientes. Actívalo solo con una API key de pago (Gemini con facturación, OpenAI o Claude), que no usa tus datos para entrenar.',
   },
 ] as const;
 
@@ -282,10 +286,12 @@ function AiBot() {
       <div className={`${card} space-y-2 text-sm`}>
         <p>
           Agente de IA:{' '}
-          {cfg.configured ? (
-            <span className="font-medium text-emerald-700">Gemini configurado ({cfg.model})</span>
+          {cfg.configured && cfg.provider ? (
+            <span className="font-medium text-emerald-700">
+              {PROVIDERS[cfg.provider].label} ({cfg.model})
+            </span>
           ) : (
-            <span className="font-medium text-amber-700">sin GEMINI_API_KEY en .env — responde el bot de reglas</span>
+            <span className="font-medium text-amber-700">sin proveedor de IA — responde el bot de reglas. Configúralo en la pestaña Integraciones.</span>
           )}
         </p>
         <p>
@@ -353,6 +359,201 @@ function AiBot() {
       </div>
 
       <button className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700">Guardar</button>
+    </form>
+  );
+}
+
+// ---------------- Integraciones: AI provider ----------------
+
+const PROVIDERS: Record<AiProviderId, { label: string; keyUrl: string; keyHelp: string; placeholder: string }> = {
+  gemini: {
+    label: 'Google Gemini',
+    keyUrl: 'https://aistudio.google.com/app/apikey',
+    keyHelp: 'Google AI Studio → Get API key. Para producción activa la facturación del proyecto (plan de pago).',
+    placeholder: 'AIza…',
+  },
+  openai: {
+    label: 'OpenAI (ChatGPT)',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    keyHelp: 'platform.openai.com → API keys. Necesita saldo cargado en Billing (la suscripción ChatGPT Plus no sirve).',
+    placeholder: 'sk-…',
+  },
+  anthropic: {
+    label: 'Anthropic (Claude)',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    keyHelp: 'console.anthropic.com → API Keys. Necesita créditos cargados en Billing (la suscripción Claude Pro no sirve).',
+    placeholder: 'sk-ant-…',
+  },
+};
+
+function Integrations() {
+  const [data, setData] = useState<AiIntegration | null>(null);
+  const [provider, setProvider] = useState<AiProviderId>('gemini');
+  const [apiKey, setApiKey] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState<'test' | 'save' | 'delete' | null>(null);
+  const flash = useFlash();
+
+  const apply = useCallback((d: AiIntegration) => {
+    setData(d);
+    if (d.status.provider) setProvider(d.status.provider);
+    setModel(d.status.model ?? '');
+    setModels(d.status.model ? [d.status.model] : []);
+    setApiKey('');
+  }, []);
+
+  useEffect(() => {
+    void api<AiIntegration>('/api/admin/integrations/ai').then(apply);
+  }, [apply]);
+
+  if (!data) return <p className="text-sm text-slate-500">Cargando…</p>;
+  const st = data.status;
+  const p = PROVIDERS[provider];
+  // the saved key can be tested (panel or server env) / kept on save (panel only) for the same provider
+  const canTestSaved = st.source !== 'none' && st.provider === provider;
+  const canReuseKey = st.source === 'panel' && st.provider === provider;
+
+  function pickProvider(id: AiProviderId) {
+    setProvider(id);
+    setApiKey('');
+    const keep = st.provider === id && st.model;
+    setModels(keep ? [st.model!] : []);
+    setModel(keep ? st.model! : '');
+  }
+
+  async function test() {
+    setBusy('test');
+    try {
+      const r = await api<{ models: string[] }>('/api/admin/integrations/ai/test', {
+        method: 'POST',
+        body: JSON.stringify({ provider, ...(apiKey.trim() && { apiKey: apiKey.trim() }) }),
+      });
+      setModels(r.models);
+      const preferred = data!.suggested[provider].find((m) => r.models.includes(m));
+      setModel((cur) => (cur && r.models.includes(cur) ? cur : (preferred ?? r.models[0] ?? '')));
+      flash.show('ok', `Clave válida: ${r.models.length} modelos disponibles. Elige uno y guarda.`);
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo probar la clave');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy('save');
+    try {
+      const r = await api<{ status: AiProviderStatus }>('/api/admin/integrations/ai', {
+        method: 'PUT',
+        body: JSON.stringify({ provider, model, ...(apiKey.trim() && { apiKey: apiKey.trim() }) }),
+      });
+      apply({ ...data!, status: r.status });
+      flash.show('ok', 'Guardado. El agente de IA usa este modelo desde el siguiente mensaje.');
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo guardar');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove() {
+    if (!confirm('¿Quitar la API key guardada? El bot volverá al modelo del servidor (si existe) o al bot de reglas.')) return;
+    setBusy('delete');
+    try {
+      const r = await api<{ status: AiProviderStatus }>('/api/admin/integrations/ai', { method: 'DELETE' });
+      apply({ ...data!, status: r.status });
+      flash.show('ok', 'API key eliminada.');
+    } catch (err) {
+      flash.show('error', err instanceof ApiError ? err.message : 'No se pudo eliminar');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-4">
+      {flash.node}
+      <div className={`${card} space-y-1 text-sm`}>
+        <p className="font-medium">Modelo de IA del agente de ventas</p>
+        {st.source === 'panel' && st.provider && (
+          <p>
+            En uso: <span className="font-medium text-emerald-700">{PROVIDERS[st.provider].label}</span> · {st.model} · clave {st.keyHint}
+          </p>
+        )}
+        {st.source === 'env' && (
+          <p>
+            En uso: <span className="font-medium text-emerald-700">Google Gemini</span> · {st.model} · clave del servidor (GEMINI_API_KEY). Si guardas una clave aquí, esta tiene prioridad.
+          </p>
+        )}
+        {st.source === 'none' && <p className="text-amber-700">Sin proveedor: el bot responde solo con el menú de reglas.</p>}
+        <p className="text-xs text-slate-500">La clave se guarda cifrada y nunca se vuelve a mostrar. Quién habla con la IA se decide en la pestaña Bot IA.</p>
+      </div>
+
+      <div className={`${card} space-y-3`}>
+        <p className="text-sm font-medium">1. Proveedor</p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {(Object.keys(PROVIDERS) as AiProviderId[]).map((id) => (
+            <label key={id} className={`cursor-pointer rounded-lg border p-3 text-sm ${provider === id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
+              <span className="flex items-center gap-2 font-medium">
+                <input type="radio" name="provider" checked={provider === id} onChange={() => pickProvider(id)} />
+                {PROVIDERS[id].label}
+              </span>
+            </label>
+          ))}
+        </div>
+
+        <label className="block text-sm">
+          <span className="font-medium">2. API key</span>
+          <span className="block text-xs text-slate-500">
+            {p.keyHelp}{' '}
+            <a href={p.keyUrl} target="_blank" rel="noreferrer" className="text-emerald-700 underline">
+              Obtener clave
+            </a>
+          </span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={canReuseKey ? `Guardada (${st.keyHint}) — deja vacío para conservarla` : p.placeholder}
+            className={`${input} mt-1 w-full font-mono`}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => void test()}
+          disabled={busy !== null || (!apiKey.trim() && !canTestSaved)}
+          className="rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
+        >
+          {busy === 'test' ? 'Probando…' : 'Probar clave y cargar modelos'}
+        </button>
+
+        <label className="block text-sm">
+          <span className="font-medium">3. Modelo</span>
+          <span className="block text-xs text-slate-500">Para chats de venta conviene un modelo rápido y económico (variantes flash, mini o haiku).</span>
+          <select required value={model} onChange={(e) => setModel(e.target.value)} disabled={!models.length} className={`${input} mt-1 w-full`}>
+            {!models.length && <option value="">Primero prueba la clave</option>}
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+                {data.suggested[provider].includes(m) ? ' (recomendado)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button disabled={busy !== null || !model || (!apiKey.trim() && !canReuseKey)} className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+          {busy === 'save' ? 'Guardando…' : 'Guardar'}
+        </button>
+        {st.source === 'panel' && (
+          <button type="button" onClick={() => void remove()} disabled={busy !== null} className="rounded-md border border-red-200 px-4 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
+            Quitar API key
+          </button>
+        )}
+      </div>
     </form>
   );
 }
@@ -707,6 +908,7 @@ export default function SettingsPage() {
             </nav>
             {tab === 'agents' && <Agents />}
             {tab === 'ai' && <AiBot />}
+            {tab === 'integrations' && <Integrations />}
             {tab === 'dropi' && <Dropi />}
             {tab === 'hours' && <Hours />}
             {tab === 'quick' && <QuickReplies />}
